@@ -463,7 +463,22 @@ impl<'a> GlyphWriter<'a> {
         baseline: Pixels,
     ) {
         let (x, baseline) = (left + piece.x, baseline - piece.baseline_shift);
-        self.glyphs(surface, &piece.glyphs, text, &piece.runs, x, baseline);
+        let scale = piece.width_scale;
+        if scale == 1. {
+            self.glyphs(surface, &piece.glyphs, text, &piece.runs, x, baseline);
+        } else {
+            let layout = piece.before_stretch(1., false);
+            surface.push_transform(&Transform::from_row(
+                scale,
+                0.,
+                0.,
+                1.,
+                pt(x) * (1. - scale),
+                0.,
+            ));
+            self.glyphs(surface, &layout, text, &piece.runs, x, baseline);
+            surface.pop();
+        }
         self.lines_of(surface, piece, x, baseline);
     }
 

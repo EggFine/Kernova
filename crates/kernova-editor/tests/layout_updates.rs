@@ -341,6 +341,7 @@ fn assert_same_pieces(a: &TextPiece, b: &TextPiece) {
         (a.x, &a.range, a.baseline_shift, &a.shown),
         (b.x, &b.range, b.baseline_shift, &b.shown)
     );
+    assert_eq!(a.width_scale, b.width_scale);
     assert_eq!(a.runs, b.runs);
     assert_eq!(glyphs(a), glyphs(b));
 }
@@ -1283,4 +1284,74 @@ fn large_inline_pictures_do_not_get_an_extra_half_picture_of_leading() {
     assert_eq!(layout.page_count(), 1);
     assert_eq!(layout.pages[0].regions[0].lines, 0..2);
     assert_eq!(layout.pages[0].regions[1].lines, 2..4);
+}
+
+#[test]
+fn mixed_character_widths_track_the_ink_without_stretching_extra_spacing() {
+    use gpui_kit::px;
+    use kernova_editor::layout::pt;
+    let (system, fonts) = text_system();
+    let mut builder = Document::builder();
+    let mut p = Paragraph::new();
+    for (width, spacing) in [(100, 0), (50, 0), (200, 0), (50, 40), (100, 0)] {
+        let mut props = RunProps::default();
+        if (width, spacing) != (100, 0) {
+            let extra = props.typography_mut();
+            extra.width = Some(width);
+            extra.spacing_twips = spacing;
+        }
+        p = p.with_run(Run::styled("HH", props));
+    }
+    builder.push(p);
+    let doc = builder.build();
+    let layout = DocumentLayout::new(&doc, &fonts, &system);
+    let line = layout.pages[0].lines[0].layout();
+    assert_eq!(line.pieces.len(), 5);
+    let normal = line.pieces[0].glyphs.width;
+    assert!(normal > px(1.));
+    let near = |a: Pixels, b: Pixels| assert!((a - b).abs() < px(0.02), "{a:?} != {b:?}");
+    for (i, scale) in [1., 0.5, 2., 0.5, 1.].into_iter().enumerate() {
+        let piece = &line.pieces[i];
+        assert_eq!(piece.width_scale, scale);
+        let spacing = if i == 3 { pt(4.) } else { px(0.) };
+        near(piece.glyphs.width, normal * scale + spacing);
+        near(piece.x, line.x_of(i * 2));
+        near(piece.x + piece.glyphs.width, line.x_of(i * 2 + 2));
+        let glyphs = &piece.glyphs.runs[0].glyphs;
+        for glyph in glyphs.iter() {
+            near(piece.x + glyph.position.x, line.x_of(i * 2 + glyph.index));
+        }
+    }
+}
+
+#[test]
+fn adjacent_matrix_equations_have_distinct_columns_rows_and_carets() {
+    use kernova_document::scholar::Equation;
+    let (system, fonts) = text_system();
+    let item = Equation::parse(r"\begin{bmatrix}a&b\\c&d\end{bmatrix}")
+        .unwrap()
+        .content();
+    let mut props = RunProps::default();
+    let source = item.label(0);
+    props.typography_mut().content = Some(item);
+    let run = Run::styled(source.clone(), props);
+    let mut builder = Document::builder();
+    builder.push(Paragraph::new().with_run(run.clone()).with_run(run));
+    let doc = builder.build();
+    let layout = DocumentLayout::new(&doc, &fonts, &system);
+    let line = layout.pages[0].lines[0].layout();
+    let cells = |s: &str| {
+        line.pieces
+            .iter()
+            .filter(|p| p.shown.as_deref() == Some(s))
+            .map(|p| (p.x, p.baseline_shift))
+            .collect::<Vec<_>>()
+    };
+    let (a, b, c, d) = (cells("a"), cells("b"), cells("c"), cells("d"));
+    assert_eq!(a.len(), 2);
+    assert!(a[0].0 < b[0].0 && a[0].1 == b[0].1);
+    assert!(a[0].1 > c[0].1 && c[0].1 == d[0].1);
+    let middle = line.x_of(source.len());
+    assert!(middle > d[0].0 && a[1].0 > middle && line.x_of(2 * source.len()) > d[1].0);
+    assert!(line.pieces.iter().all(|p| p.shown.is_some()));
 }

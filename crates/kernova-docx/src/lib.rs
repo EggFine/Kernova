@@ -8,7 +8,9 @@
 //! what it had to drop or approximate as warnings.
 
 mod anchor;
+mod equation;
 mod export;
+mod groups;
 mod import;
 mod patch;
 mod theme;

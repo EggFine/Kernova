@@ -149,7 +149,10 @@ impl Paragraph {
 
     fn push_plain(&mut self, run: Run) {
         match self.runs.last_mut() {
-            Some(last) if last.props == run.props => last.text.push_str(&run.text),
+            // Adjacent equations and notes are distinct even if the labels match.
+            Some(last) if run.props.content().is_none() && last.props == run.props => {
+                last.text.push_str(&run.text)
+            }
             _ => self.runs.push(run),
         }
     }

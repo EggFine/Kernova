@@ -1314,3 +1314,87 @@ fn changing_group_keeps_the_original_picture_metadata() {
         assert_eq!(reloaded.placement.unwrap().group, group);
     }
 }
+
+#[test]
+fn native_picture_group_preserves_offsets_and_individual_edits() {
+    use kernova_document::{PicturePlacement, PictureWrap};
+    let mut doc = Document::new();
+    let start = doc.start();
+    let (edge, _) = doc
+        .edit(Origin::User, |tx| {
+            let image = tx.add_image(png())?;
+            let place = |x, y| {
+                let mut p = PicturePlacement::on_page(x, y, PictureWrap::Square);
+                p.group = 44;
+                Some(p)
+            };
+            let middle = tx.insert_image(
+                start,
+                InlineImage {
+                    image,
+                    width: 100.,
+                    height: 50.,
+                    placement: place(97., 42.),
+                },
+            )?;
+            let end = tx.insert_image(
+                middle,
+                InlineImage {
+                    image,
+                    width: 75.,
+                    height: 64.,
+                    placement: place(12., 130.),
+                },
+            )?;
+            tx.insert_text(end, "图注")?;
+            Ok(middle)
+        })
+        .unwrap();
+    let bytes = export(&doc).unwrap();
+    let xml = common::part(&bytes, BODY).unwrap();
+    assert!(xml.contains("<wpg:wgp"), "{xml}");
+    assert_eq!(xml.matches("<wp:anchor ").count(), 1);
+    assert_eq!(xml.matches("<pic:pic").count(), 2);
+    assert!(xml.contains(r#"<a:off x="1079500" y="0""#));
+    let mut imported = import(&bytes).unwrap().document;
+    let read = |d: &Document| {
+        d.paragraphs()
+            .flat_map(|(_, p)| &p.runs)
+            .filter_map(|r| r.props.image.as_deref().copied())
+            .collect::<Vec<_>>()
+    };
+    let original = read(&doc);
+    assert_eq!(original, read(&imported));
+    assert_eq!(export(&imported).unwrap(), bytes);
+    let first = imported.start();
+    let cut = Position::new(first.block, edge.offset);
+    imported
+        .edit(Origin::User, |tx| {
+            tx.format_text(Range::new(first, cut), |r| {
+                r.image.as_mut().unwrap().width = 121.;
+            })
+        })
+        .unwrap();
+    let edited = export(&imported).unwrap();
+    let xml = common::part(&edited, BODY).unwrap();
+    assert!(xml.contains("<wpg:wgp"), "{xml}");
+    let mut reread = import(&edited).unwrap().document;
+    let items = read(&reread);
+    assert_eq!(items[0].width, 121.);
+    assert_eq!(items[1], original[1]);
+    assert_eq!(items[0].placement, original[0].placement);
+    let first = reread.start();
+    let cut = Position::new(first.block, edge.offset);
+    reread
+        .edit(Origin::User, |tx| {
+            tx.format_text(Range::new(first, cut), |r| {
+                r.image.as_mut().unwrap().placement.as_mut().unwrap().group = 0;
+            })
+        })
+        .unwrap();
+    let separate = export(&reread).unwrap();
+    let xml = common::part(&separate, BODY).unwrap();
+    assert!(!xml.contains("<wpg:wgp"));
+    assert_eq!(xml.matches("<wp:anchor ").count(), 2);
+    assert_eq!(read(&import(&separate).unwrap().document).len(), 2);
+}

@@ -1,5 +1,7 @@
 //! Breaking a paragraph into shaped lines.
 
+mod equation;
+
 use super::floating::{Anchor, Anchors, Spans};
 use super::markup::Look;
 use super::shaped::{char_xs, slice_runs};
@@ -16,6 +18,10 @@ use kernova_document::{
     TrackedEdit, VerticalAlign,
 };
 use std::ops::Range;
+
+fn width_scale(width: Option<u16>) -> f32 {
+    f32::from(width.unwrap_or(100).clamp(1, 600)) / 100.
+}
 
 /// Indent of each list level, matching the DOCX export.
 const LIST_INDENT_PT: f32 = 21.0;
@@ -90,6 +96,9 @@ pub struct TextPiece {
     /// The glyphs, placed from `x`; their indices count from the start of
     /// `range`.
     pub glyphs: GlyphLayout,
+    /// Horizontal stretch of the ink. Positions above already include both
+    /// this stretch and the extra space between characters.
+    pub width_scale: f32,
     /// The colors, highlights and lines of the text in `range`.
     pub runs: Vec<TextRun>,
     /// Raises the text above the baseline (superscript) or below it.
@@ -114,6 +123,7 @@ impl TextPiece {
         TextPiece {
             x,
             range: 0..shaped.len(),
+            width_scale: 1.,
             glyphs: GlyphLayout {
                 font_size: shaped.font_size,
                 width: shaped.width,
@@ -126,6 +136,32 @@ impl TextPiece {
             baseline_shift: px(0.),
             shown: None,
             moved: Vec::new(),
+        }
+    }
+
+    /// Convert the positions back to the painter's coordinates. The
+    /// horizontal transform then scales the outlines exactly once, keeping
+    /// tracking, justification, selection and hit testing in agreement.
+    pub(crate) fn before_stretch(&self, zoom: f32, screen: bool) -> GlyphLayout {
+        let mut runs = self.glyphs.runs.clone();
+        for run in &mut runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                glyph.position *= zoom;
+                // GPUI draws color emoji outside the glyph transform.
+                if !(screen && glyph.is_emoji) {
+                    glyph.position.x /= self.width_scale;
+                }
+            }
+            run.glyphs = ShapedGlyphs::from_vec(glyphs);
+        }
+        GlyphLayout {
+            font_size: self.glyphs.font_size * zoom,
+            width: self.glyphs.width * zoom / self.width_scale,
+            ascent: self.glyphs.ascent * zoom,
+            descent: self.glyphs.descent * zoom,
+            len: self.glyphs.len,
+            runs,
         }
     }
 
@@ -675,14 +711,23 @@ impl Context<'_> {
             })
             .collect();
 
-        // One item per character, and each character's byte offset.
+        // A formula wraps as one object. Keep the source bytes available
+        // for search, copy, and cursor movement within the expression.
+        let mut equations = std::collections::BTreeMap::new();
+        if !vertical {
+            for segment in &segments {
+                if let Some(math) = self.equation(segment, &text[segment.range.clone()], available)
+                {
+                    equations.insert(segment.range.start, math);
+                }
+            }
+        }
         let mut items = Vec::with_capacity(text.len());
         let mut offsets = Vec::with_capacity(text.len() + 1);
         let mut segment_index = 0;
         let mut segment_xs: Vec<f32> = Vec::new();
         let mut segment_char = 0;
         for (offset, ch) in text.char_indices() {
-            offsets.push(offset);
             while segment_index < segments.len() && segments[segment_index].range.end <= offset {
                 segment_index += 1;
                 segment_xs.clear();
@@ -690,6 +735,20 @@ impl Context<'_> {
             let in_segment = segments
                 .get(segment_index)
                 .is_some_and(|segment| segment.range.contains(&offset));
+            if in_segment {
+                let start = segments[segment_index].range.start;
+                if let Some(formula) = equations.get(&start) {
+                    if start == offset {
+                        offsets.push(offset);
+                        items.push(Item {
+                            ch: IMAGE_CHAR,
+                            advance: f32::from(formula.width),
+                        });
+                    }
+                    continue;
+                }
+            }
+            offsets.push(offset);
             let advance = if in_segment {
                 let segment = &segments[segment_index];
                 if segment_xs.is_empty() {
@@ -699,7 +758,7 @@ impl Context<'_> {
                 let advance = segment_xs[segment_char + 1] - segment_xs[segment_char];
                 segment_char += 1;
                 if let Some(t) = segment.last_style.typography.as_deref() {
-                    let scaled = advance * t.width.unwrap_or(100).clamp(1, 600) as f32 / 100.;
+                    let scaled = advance * width_scale(t.width);
                     (scaled + f32::from(pt(t.spacing_twips as f32 / 20.))).max(0.)
                 } else {
                     advance
@@ -813,6 +872,16 @@ impl Context<'_> {
                 }
                 let x = line.xs[k - line.start] + per_gap * gap_count as f32;
                 positions.push((offsets[k], px(x)));
+                if k < line.end
+                    && let Some(eq) = equations.get(&offsets[k])
+                {
+                    let source = &text[offsets[k]..offsets[k + 1]];
+                    let count = source.chars().count() as f32;
+                    for (index, (byte, _)) in source.char_indices().enumerate().skip(1) {
+                        positions
+                            .push((offsets[k] + byte, px(x) + eq.width * (index as f32 / count)));
+                    }
+                }
             }
             let x_at = |offset: usize| {
                 positions
@@ -829,6 +898,14 @@ impl Context<'_> {
                 let from = segment.range.start.max(byte_range.start);
                 let to = segment.range.end.min(byte_range.end);
                 if from >= to {
+                    continue;
+                }
+                if let Some(mut math) = equations.remove(&from) {
+                    for part in &mut math.parts {
+                        part.x += x_at(from);
+                        part.baseline_shift += segment.baseline_shift;
+                    }
+                    pieces.extend(math.parts);
                     continue;
                 }
                 // Separate pieces keep underlines, highlights and glyphs
@@ -863,63 +940,10 @@ impl Context<'_> {
                         .map(|gap| gap - from)
                         .collect();
                     let style = &segment.last_style;
-                    use kernova_document::scholar::Content;
-                    if let Some(formula) =
-                        style.typography.as_deref().and_then(|t| t.content.as_ref())
-                        && from == segment.range.start
-                        && to == segment.range.end
-                        && text[from..to] == formula.label(0)
-                    {
-                        let term =
-                            |label: &str, ratio: f32, x: Pixels, shift: Pixels, center: bool| {
-                                let runs = vec![style.run(&style.latin, label.len())];
-                                let shown: SharedString = label.to_owned().into();
-                                let shape = self.text_system.shape_line(
-                                    shown.clone(),
-                                    style.size * ratio,
-                                    &runs,
-                                    None,
-                                );
-                                let x = if center { x - shape.width() / 2. } else { x };
-                                TextPiece {
-                                    range: from..to,
-                                    shown: Some(shown),
-                                    baseline_shift: shift,
-                                    ..TextPiece::new(x, &shape, runs)
-                                }
-                            };
-                        match formula {
-                            Content::Fraction { top, bottom } => {
-                                let center = piece.x + piece.glyphs.width / 2.;
-                                let num = term(top, 0.83, center, style.size * 0.64, true);
-                                let den = term(bottom, 0.83, center, -style.size * 0.43, true);
-                                let bar_width =
-                                    num.glyphs.width.max(den.glyphs.width) + style.size * 0.22;
-                                let n = (bar_width / style.size).ceil().clamp(1., 128.) as usize;
-                                let bar = term(&"─".repeat(n), 1., center, px(0.), true);
-                                pieces.extend([num, bar, den]);
-                                from = to;
-                                continue;
-                            }
-                            Content::Power { base, exponent } => {
-                                let base = term(base, 1., piece.x, px(0.), false);
-                                let sup = term(
-                                    exponent,
-                                    0.65,
-                                    base.x + base.glyphs.width,
-                                    style.size * 0.45,
-                                    false,
-                                );
-                                pieces.extend([base, sup]);
-                                from = to;
-                                continue;
-                            }
-                            _ => {}
-                        }
-                    }
                     if let Some(t) = style.typography.as_deref()
                         && (t.width.is_some() || t.spacing_twips != 0)
                     {
+                        piece.width_scale = width_scale(t.width);
                         for run in &mut piece.glyphs.runs {
                             let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
                             for g in &mut glyphs {
@@ -1103,6 +1127,7 @@ impl Context<'_> {
                 };
                 let joins = segments.last().is_some_and(|segment| {
                     segment.range.end == at
+                        && (index > 0 || run.props.content().is_none())
                         && segment.size == style.size
                         && segment.baseline_shift == style.baseline_shift
                         && segment.last_style.typography == style.typography

@@ -1065,7 +1065,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     self.warnings.keep(Kept::Revisions, changes_in(child));
                     let mut text = String::new();
                     let mut p = base.clone();
-                    if let Some(formula) = simple_math(child) {
+                    if let Some(formula) = crate::equation::read(child) {
                         text = formula.label(0);
                         p.typography_mut().content = Some(formula);
                     } else {
@@ -1527,38 +1527,6 @@ fn read_note(element: &Element, out: &mut Vec<kernova_document::scholar::NoteSpa
     }
 }
 
-fn simple_math(element: &Element) -> Option<kernova_document::scholar::Content> {
-    use kernova_document::scholar::Content;
-    let root = element.child("m:oMath").unwrap_or(element);
-    let mut parts = root.elements();
-    let term = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let text = |tag| {
-        let mut text = String::new();
-        math_text(term.child(tag)?, &mut text);
-        Some(text)
-    };
-    Some(match term.name.as_str() {
-        "m:f" => Content::Fraction {
-            top: text("m:num")?,
-            bottom: text("m:den")?,
-        },
-        "m:sSup" => Content::Power {
-            base: text("m:e")?,
-            exponent: text("m:sup")?,
-        },
-        "m:rad"
-            if term
-                .child("m:deg")
-                .is_none_or(|d| descendant(d, "m:t").is_none()) =>
-        {
-            Content::Radical(text("m:e")?)
-        }
-        _ => return None,
-    })
-}
 fn citation(element: &Element) -> Option<kernova_document::scholar::Content> {
     let encoded = element
         .attr("w:instr")?

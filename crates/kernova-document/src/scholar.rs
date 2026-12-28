@@ -1,10 +1,13 @@
 //! Semantic content carried by a run. Plain text remains available to
 //! search, copy and text-only formats.
+mod equation;
 use crate::RunProps;
+pub use equation::{DEPTH, Delimiters, Equation, Operator, SIDE};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Content {
+    Equation(Box<Equation>),
     Fraction {
         top: String,
         bottom: String,
@@ -92,6 +95,7 @@ impl NoteSpan {
 impl Content {
     pub fn label(&self, number: usize) -> String {
         match self {
+            Self::Equation(expr) => expr.tex(),
             Self::Fraction { top, bottom } => format!("{top}/{bottom}"),
             Self::Radical(text) => format!("√({text})"),
             Self::Power { base, exponent } => format!("{base}{exponent}"),

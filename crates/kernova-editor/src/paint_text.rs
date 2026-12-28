@@ -1,8 +1,8 @@
 //! Painting the text of a layout in a window, at any zoom.
 
 use crate::layout::TextPiece;
+use gpui_kit::{App, TextAlign, TransformationMatrix, fill, point, px, size};
 use gpui_kit::{Bounds, Hsla, Pixels, Point, StrikethroughStyle, UnderlineStyle, Window};
-use gpui_kit::{fill, point, px, size};
 use std::ops::Range;
 
 /// Paints what is behind a piece of text: its highlights. `at` is where its
@@ -28,7 +28,50 @@ pub(crate) fn paint_highlights(
 
 /// Paints a piece of text without its highlights. `at` is where its baseline
 /// starts.
-pub(crate) fn paint_piece(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Window) {
+pub(crate) fn paint_piece(
+    piece: &TextPiece,
+    paragraph: &str,
+    at: Point<Pixels>,
+    zoom: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if piece.width_scale != 1. {
+        // Reuse the exact glyphs chosen by the layout engine, including
+        // fallback faces and justification. GPUI supplies the color spans.
+        let mut runs = piece.runs.clone();
+        for r in &mut runs {
+            r.underline = None;
+            r.strikethrough = None;
+        }
+        let mut line = window.text_system().shape_line(
+            piece.text(paragraph).to_owned().into(),
+            piece.glyphs.font_size,
+            &runs,
+            None,
+        );
+        *line = std::sync::Arc::new(piece.before_stretch(zoom, true));
+        let factor = piece.width_scale;
+        let matrix = TransformationMatrix {
+            rotation_scale: [[factor, 0.], [0., 1.]],
+            translation: [f32::from(at.x) * window.scale_factor() * (1. - factor), 0.],
+        };
+        let _ = line.paint_transformed(
+            point(at.x, at.y - line.ascent),
+            line.ascent + line.descent,
+            TextAlign::Left,
+            None,
+            matrix,
+            window,
+            cx,
+        );
+    } else {
+        paint_glyphs(piece, at, zoom, window);
+    }
+    paint_lines(piece, at, zoom, window);
+}
+
+fn paint_glyphs(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Window) {
     let font_size = piece.glyphs.font_size * zoom;
     let mut colors = Colors {
         piece,
@@ -47,6 +90,9 @@ pub(crate) fn paint_piece(piece: &TextPiece, at: Point<Pixels>, zoom: f32, windo
             };
         }
     }
+}
+
+fn paint_lines(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Window) {
     let lined = |run: &gpui_kit::TextRun| run.underline.is_some() || run.strikethrough.is_some();
     if !piece.runs.iter().any(lined) {
         return;

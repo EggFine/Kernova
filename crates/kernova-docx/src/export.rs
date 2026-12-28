@@ -35,6 +35,7 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
         comments: &comments,
     };
     let document_xml = document_part(doc, &numbering, &tracked, &mut links, &mut pictures, body);
+    let document_xml = crate::groups::fresh(document_xml);
     let pages = page_texts
         .parts
         .iter()

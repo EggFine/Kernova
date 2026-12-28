@@ -2,7 +2,7 @@
 //! cargo run -p kernova-docx --example lab -- sample.docx
 use kernova_document::{
     Color, Document, LineSpacing, Paragraph, Run, RunProps, StyleId, VerticalAlign,
-    scholar::{Content, NoteSpan},
+    scholar::{Content, Equation, NoteSpan},
 };
 use std::io::Write;
 
@@ -78,6 +78,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_run(Run::new("，结果的单位仍然是秒。")),
     );
     lines.push(
+        Paragraph::with_text("时间列向量  ")
+            .with_run(item(
+                Equation::parse(r"\begin{bmatrix}t_1\\t_2\\t_3\end{bmatrix}")?.content(),
+            ))
+            .with_run(Run::new("　总体标准差  "))
+            .with_run(item(
+                Equation::parse(r"\sqrt{\frac{\sum_{i=1}^{3}{(t_i−2.40)^2}}{3}}")?.content(),
+            ))
+            .with_run(Run::new("　位移  "))
+            .with_run(item(Equation::parse(r"\int_{0}^{T}{v(t) dt}")?.content())),
+    );
+    lines.push(
         Paragraph::with_text("数据来源见本组记录")
             .with_run(item(Content::Reference {
                 author: "实验小组".into(),
@@ -92,7 +104,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     for p in lines {
         p.props.space_after = Some(7.);
-        if p.props.line_spacing.is_none() {
+        if p.runs
+            .iter()
+            .any(|r| matches!(r.props.content(), Some(Content::Equation(_))))
+        {
+            p.props.line_spacing = Some(LineSpacing::Exact(90.));
+        } else if p.props.line_spacing.is_none() {
             p.props.line_spacing = Some(LineSpacing::Exact(24.));
         }
     }
@@ -103,7 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .flat_map(|(_, p)| p.runs.iter())
             .filter_map(|r| r.props.content())
             .count(),
-        5
+        8
     );
     std::fs::File::create_new(file)?.write_all(&bytes)?;
     Ok(())

@@ -233,3 +233,44 @@ fn updating_an_imported_note_changes_just_its_text() {
         }
     }
 }
+
+#[test]
+fn editable_nested_equations_keep_office_math_structure_and_order() {
+    use kernova_document::scholar::Equation;
+    use std::io::Read;
+    let contents = [
+        r"\frac{\sqrt{x_1^2+y_2^2}}{n}",
+        r"\sum_{i=1}^{n}{x_i}+\int_0^1{\frac{dx}{y}}",
+        r"\begin{bmatrix}1&2\\x_1&\sqrt{y}\end{bmatrix}",
+        r"\begin{pmatrix}p&q\\r&s\end{pmatrix}",
+    ]
+    .map(|tex| Equation::parse(tex).unwrap().content());
+    let mut b = DocumentBuilder::default();
+    for item in &contents {
+        let mut props = RunProps::default();
+        props.typography_mut().content = Some(item.clone());
+        b.push(Paragraph::new().with_run(Run::styled(item.label(0), props)));
+    }
+    let mut doc = b.build();
+    for _ in 0..3 {
+        let bytes = export(&doc).unwrap();
+        let mut file = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        file.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert_eq!(xml.matches("<m:nary>").count(), 2);
+        assert_eq!(xml.matches("<m:mr>").count(), 4);
+        assert!(xml.contains("<m:sSubSup>"));
+        assert!(xml.contains("<m:rad>"));
+        assert!(!xml.contains("\\begin"));
+        doc = import(&bytes).unwrap().document;
+        let actual: Vec<_> = doc
+            .paragraphs()
+            .flat_map(|(_, p)| &p.runs)
+            .filter_map(|r| r.props.content().cloned())
+            .collect();
+        assert_eq!(actual, contents);
+    }
+}

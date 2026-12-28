@@ -51,35 +51,11 @@ impl Notes {
                 if run.text != math.label(0) {
                     return false;
                 }
-                w.open("m:oMath", &[("xmlns:m", MATH)]);
-                let mut term = |tag: &str, first: (&str, &str), last: (&str, &str)| {
-                    w.open(tag, &[]);
-                    if tag == "m:rad" {
-                        w.open("m:radPr", &[]);
-                        w.empty("m:degHide", &[("m:val", "1")]);
-                        w.close("m:radPr");
-                    }
-                    for (part, value) in [first, last] {
-                        w.open(part, &[]);
-                        if !value.is_empty() {
-                            w.open("m:r", &[]);
-                            w.text_element("m:t", &[], value);
-                            w.close("m:r");
-                        }
-                        w.close(part);
-                    }
-                    w.close(tag);
+                let Some(expr) = math.equation() else {
+                    return false;
                 };
-                match math {
-                    Content::Fraction { top, bottom } => {
-                        term("m:f", ("m:num", top), ("m:den", bottom))
-                    }
-                    Content::Power { base, exponent } => {
-                        term("m:sSup", ("m:e", base), ("m:sup", exponent))
-                    }
-                    Content::Radical(s) => term("m:rad", ("m:deg", ""), ("m:e", s)),
-                    _ => unreachable!(),
-                }
+                w.open("m:oMath", &[("xmlns:m", MATH)]);
+                crate::equation::write(w, &expr);
                 w.close("m:oMath");
             }
         }

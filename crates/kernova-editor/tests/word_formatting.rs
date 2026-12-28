@@ -367,3 +367,60 @@ fn formatting_marks_are_a_view_setting(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-*");
     assert!(!editor.read_with(cx, |editor, _| editor.shows_formatting_marks()));
 }
+
+#[gpui_kit::test]
+fn horizontally_scaled_text_keeps_its_content_when_selected(cx: &mut TestAppContext) {
+    let mut p = Paragraph::new();
+    for width in [50, 200, 100] {
+        let mut props = RunProps {
+            underline: Some(true),
+            strikethrough: Some(true),
+            ..RunProps::default()
+        };
+        props.typography_mut().width = Some(width);
+        p = p.with_run(Run::styled("文Aa", props));
+    }
+    let (editor, cx) = open(cx, doc_of(vec![p]));
+    cx.simulate_keystrokes("home shift-right shift-right shift-right");
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(&editor, cx), "文Aa文Aa");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "文Aa文Aa文Aa");
+    let restored = runs(&editor, cx, 0);
+    assert_eq!(
+        restored[0].props.typography.as_ref().unwrap().width,
+        Some(50)
+    );
+}
+
+#[gpui_kit::test]
+fn adjacent_equations_can_be_edited_independently_and_undone(cx: &mut TestAppContext) {
+    use kernova_document::scholar::Equation;
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::new()]));
+    let original = Equation::parse(r"\sum_{i=1}^{n}{x_i}").unwrap();
+    let edited = Equation::parse(r"\int_0^1{\sqrt{x^2+1}}").unwrap();
+    cx.update(|w, cx| {
+        editor.update(cx, |e, cx| {
+            for _ in 0..2 {
+                e.insert_scholar(original.clone().content(), w, cx);
+            }
+            let (range, tex) = e.selected_equation().unwrap();
+            assert_eq!(tex, original.tex());
+            assert_eq!(range.start.offset, original.tex().len());
+            assert!(e.revise_equation(range, edited.clone(), w, cx));
+            assert_eq!(e.selected_equation().unwrap().1, edited.tex());
+            assert!(!e.revise_equation(range, original.clone(), w, cx));
+        })
+    });
+    let check = |cx: &mut VisualTestContext, second: &Equation| {
+        let runs = runs(&editor, cx, 0);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].props.content(), Some(&original.clone().content()));
+        assert_eq!(runs[1].props.content(), Some(&second.clone().content()));
+    };
+    check(cx, &edited);
+    cx.simulate_keystrokes("ctrl-z");
+    check(cx, &original);
+    cx.simulate_keystrokes("ctrl-y");
+    check(cx, &edited);
+}

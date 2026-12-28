@@ -332,6 +332,9 @@ impl<'p> Patch<'p, '_> {
             ranges::clean(&mut root, &new.gone);
         }
         changes::finish_changes(&mut root, text.root, &mut self.moves);
+        if is_body {
+            crate::groups::join(&mut root);
+        }
         let now = Refs::of(&root);
         let mut tree = (*self.base.read.trace.texts[text.index].tree).clone();
         tree.root = root;

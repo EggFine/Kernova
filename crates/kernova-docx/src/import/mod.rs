@@ -211,12 +211,16 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         }
     };
     let mut trace = traced.then(Trace::default);
+    let bytes = crate::groups::expand(package.read(&main)?.unwrap_or_default());
     let root = if traced {
-        let bytes = package.read(&main)?.unwrap_or_default();
         body::parse(&main, &bytes, &mut trace)
     } else {
-        package.read_xml(&main)?
+        Some(crate::xml::parse(&bytes).map_err(|message| DocxError::Xml {
+            part: main.clone(),
+            message,
+        })?)
     };
+    drop(bytes);
     let root = root.ok_or_else(|| DocxError::Invalid(NO_MAIN_PART.into()))?;
     if !root.is("w:document") {
         return Err(DocxError::Invalid(

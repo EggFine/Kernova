@@ -533,10 +533,12 @@ impl Editor {
 }
 
 impl Editor {
-    /// A note mark may be superscript text or a numbered drawing imported
-    /// from Word. Include a caret on either edge as well as a selection.
-    pub fn selected_note(&self) -> Option<(Range, bool, String)> {
-        use kernova_document::scholar::{Content, NoteSpan};
+    /// Include a caret on either edge. At a boundary prefer the object
+    /// that starts at the cursor, falling back to the previous one.
+    fn selected_item<T>(
+        &self,
+        read: impl Fn(&kernova_document::Run) -> Option<T>,
+    ) -> Option<(Range, T)> {
         let (a, b) = self.ordered_selection();
         if a.block != b.block {
             return None;
@@ -545,13 +547,12 @@ impl Editor {
         let mut previous = None;
         for r in &self.doc.paragraph(a.block)?.runs {
             let stop = start + r.text.len();
-            if let Some(Content::Note { end, spans }) = r.props.content()
-                && a.offset >= start
+            if a.offset >= start
                 && b.offset <= stop
-                && !spans.iter().any(|s| s.text.contains(['\r', '\n']))
+                && let Some(item) = read(r)
             {
                 let range = Range::new(Position::new(a.block, start), Position::new(a.block, stop));
-                let value = (range, *end, spans.iter().map(NoteSpan::markup).collect());
+                let value = (range, item);
                 if a.offset < stop {
                     return Some(value);
                 }
@@ -564,6 +565,58 @@ impl Editor {
         }
         previous
     }
+    pub fn selected_note(&self) -> Option<(Range, bool, String)> {
+        use kernova_document::scholar::{Content, NoteSpan};
+        let (range, (end, body)) = self.selected_item(|run| {
+            let Content::Note { end, spans } = run.props.content()? else {
+                return None;
+            };
+            (!spans.iter().any(|s| s.text.contains(['\r', '\n'])))
+                .then(|| (*end, spans.iter().map(NoteSpan::markup).collect()))
+        })?;
+        Some((range, end, body))
+    }
+
+    fn equation_run(&self) -> Option<(Range, (RunProps, String))> {
+        self.selected_item(|run| {
+            let item = run.props.content()?;
+            let expr = item.equation()?;
+            (run.text == item.label(0)).then(|| (run.props.clone(), expr.tex()))
+        })
+    }
+
+    pub fn selected_equation(&self) -> Option<(Range, String)> {
+        let (range, (_, source)) = self.equation_run()?;
+        Some((range, source))
+    }
+
+    pub fn revise_equation(
+        &mut self,
+        range: Range,
+        equation: kernova_document::scholar::Equation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((current, (mut props, _))) = self.equation_run() else {
+            return false;
+        };
+        if current != range || !equation.valid() {
+            return false;
+        }
+        let item = equation.content();
+        let label = item.label(0);
+        props.typography_mut().content = Some(item);
+        let changed = self.edit(EditKind::Other, window, cx, |tx, _| {
+            let at = tx.delete(range)?;
+            let end = tx.insert_text_with(at, &label, props)?;
+            Ok(Selection::collapsed(end))
+        });
+        if changed {
+            self.pending = Some(RunProps::default());
+        }
+        changed
+    }
+
     pub fn revise_note(
         &mut self,
         range: Range,

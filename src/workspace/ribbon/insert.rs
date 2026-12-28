@@ -188,7 +188,21 @@ impl Workspace {
             );
         }
         for (id, title, options) in [
-            ("formula-menu", "公式", &["分式", "根式", "上标幂"][..]),
+            (
+                "formula-menu",
+                "公式",
+                &[
+                    "分式",
+                    "根式",
+                    "上标幂",
+                    "上下标",
+                    "求和",
+                    "积分",
+                    "矩阵",
+                    "嵌套公式",
+                    "编辑选中公式",
+                ][..],
+            ),
             (
                 "source-menu",
                 "引用",
@@ -200,11 +214,13 @@ impl Workspace {
                 RibbonButton::new(id, IconName::FileText, title)
                     .caret()
                     .dropdown_menu(move |m, _, cx| {
+                        let has_eq=weak.upgrade().is_some_and(|e|e.read(cx).selected_equation().is_some());
                         let has_note=weak.upgrade().is_some_and(|e|e.read(cx).selected_note().is_some());
                         options.iter().copied().fold(m, |menu, option| {
                             let editor = weak.clone();
-                            menu.item(MenuItem::new(option).disabled(option=="编辑选中注释"&&!has_note).on_click(move |_, w, cx| {
+                            menu.item(MenuItem::new(option).disabled((option=="编辑选中注释"&&!has_note)||(option=="编辑选中公式"&&!has_eq)).on_click(move |_, w, cx| {
                                 let Some(ed) = editor.upgrade() else { return };
+                                if formula_dialog(option, &ed, w, cx) { return; }
                                 if option=="编辑选中注释"{
                                     let Some((range,end,text))=ed.read(cx).selected_note() else{return;};
                                     let revision=ed.read(cx).revision();
@@ -299,4 +315,57 @@ impl Workspace {
         }
         g
     }
+}
+
+fn formula_dialog(
+    option: &'static str,
+    editor: &Entity<kernova_editor::Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let ed = editor.clone();
+    let current = ed.read(cx);
+    let revision = current.revision();
+    let selection = current.selection();
+    let mut target = None;
+    let source = match option {
+        "上下标" => "x_{i}^{2}".to_owned(),
+        "求和" => r"\sum_{i=1}^{n}{x_i}".to_owned(),
+        "积分" => r"\int_{0}^{1}{x^2 dx}".to_owned(),
+        "矩阵" => r"\begin{bmatrix}a&b\\c&d\end{bmatrix}".to_owned(),
+        "嵌套公式" => r"\frac{\sqrt{x_1^2+y_1^2}}{2}".to_owned(),
+        "编辑选中公式" => {
+            let Some((range, tex)) = current.selected_equation() else {
+                return true;
+            };
+            target = Some(range);
+            tex
+        }
+        _ => return false,
+    };
+    crate::entry::open(
+        option,
+        [("公式（TeX 子集，花括号内可嵌套公式）", source.clone())],
+        window,
+        cx,
+        move |values, w, cx| {
+            if target.is_some() && values[0] == source {
+                return Ok(());
+            }
+            let expr = kernova_document::scholar::Equation::parse(&values[0])?;
+            let current = ed.read(cx);
+            if current.revision() != revision || current.selection() != selection {
+                return Err("文档或选区已改变，请重新选择公式位置。".into());
+            }
+            if let Some(range) = target {
+                if !ed.update(cx, |e, cx| e.revise_equation(range, expr, w, cx)) {
+                    return Err("无法修改此公式。".into());
+                }
+            } else {
+                ed.update(cx, |e, cx| e.insert_scholar(expr.content(), w, cx));
+            }
+            Ok(())
+        },
+    );
+    true
 }

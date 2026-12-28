@@ -70,12 +70,18 @@ pub fn style_sample(doc: &Document, style: &Style, fonts: FontBook) -> impl Into
             let layout = DocumentLayout::of_body(&sample, width, &fonts, text_system);
             (layout, shown)
         },
-        |bounds, (layout, shown), window, _| paint(&layout, shown, bounds, window),
+        |bounds, (layout, shown), window, cx| paint(&layout, shown, bounds, window, cx),
     )
     .size_full()
 }
 
-fn paint(layout: &DocumentLayout, shown: BlockId, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint(
+    layout: &DocumentLayout,
+    shown: BlockId,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
     window.paint_quad(fill(bounds, white()));
     let lines = &layout.pages[0].lines;
     // The sample itself is in the middle, or starts at the top if it is
@@ -101,7 +107,7 @@ fn paint(layout: &DocumentLayout, shown: BlockId, bounds: Bounds<Pixels>, window
                     line.at.y + text.baseline - piece.baseline_shift,
                 ));
                 paint_highlights(piece, start, ZOOM, window);
-                paint_piece(piece, start, ZOOM, window);
+                paint_piece(piece, &line.paragraph.text, start, ZOOM, window, cx);
             }
         }
     });

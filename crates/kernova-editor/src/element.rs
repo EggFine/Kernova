@@ -604,7 +604,7 @@ impl<'a> Painted<'a> {
         // one for each line, as nothing is between them.
         window.paint_layer(page, |window| {
             for line in &self.lines {
-                line.paint_text(window);
+                line.paint_text(window, cx);
             }
         });
         pictures(false, window, cx);
@@ -683,10 +683,17 @@ impl<'a> Line<'a> {
     }
 
     /// Its text, and the list marker or the rule of a paragraph it starts.
-    fn paint_text(&self, window: &mut Window) {
+    fn paint_text(&self, window: &mut Window, cx: &mut App) {
         let line = self.placed.layout();
         for piece in &line.pieces {
-            paint_piece(piece, self.start_of(piece), self.zoom, window);
+            paint_piece(
+                piece,
+                &self.placed.paragraph.text,
+                self.start_of(piece),
+                self.zoom,
+                window,
+                cx,
+            );
         }
         if self.placed.line > 0 {
             return;
@@ -694,7 +701,7 @@ impl<'a> Line<'a> {
         let paragraph = &self.placed.paragraph;
         if let Some(marker) = &paragraph.marker {
             let at = point(self.at.x + marker.piece.x * self.zoom, self.baseline);
-            paint_piece(&marker.piece, at, self.zoom, window);
+            paint_piece(&marker.piece, &marker.text, at, self.zoom, window, cx);
         }
         if let Some(rule) = &paragraph.rule {
             let at = self.at + point(rule.start, line.height / 2.) * self.zoom;
