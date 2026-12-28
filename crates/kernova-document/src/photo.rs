@@ -75,6 +75,48 @@ impl Effects {
     pub fn turned(self) -> bool {
         (45.0..135.0).contains(&self.degrees.rem_euclid(180.0))
     }
+    /// Size occupied by a rotated rectangle, in its caller's units. Use
+    /// exact quarter turns so multiple rotations do not accumulate drift.
+    pub fn bounds(self, width: f32, height: f32) -> (f32, f32) {
+        match self.degrees.rem_euclid(180.) {
+            0. => (width, height),
+            90. => (height, width),
+            deg => {
+                let (s, c) = deg.to_radians().sin_cos();
+                (
+                    c.abs() * width + s.abs() * height,
+                    s.abs() * width + c.abs() * height,
+                )
+            }
+        }
+    }
+    /// DrawingML stores an unrotated shape inside its outer extent. Recover
+    /// it from the rotated dimensions. At diagonal angles both equations
+    /// coincide, so retain the cropped source aspect in that case.
+    pub fn unrotated(self, width: f32, height: f32, source: (f32, f32)) -> (f32, f32) {
+        let deg = self.degrees.rem_euclid(180.);
+        if deg == 0. || deg == 90. {
+            return self.bounds(width, height);
+        }
+        let (s, c) = deg.to_radians().sin_cos();
+        let (s, c) = (s.abs(), c.abs());
+        let determinant = c * c - s * s;
+        if determinant.abs() > 0.005 {
+            let (w, h) = (
+                (width * c - height * s) / determinant,
+                (height * c - width * s) / determinant,
+            );
+            if w > 0. && h > 0. {
+                return (w, h);
+            }
+        }
+        let [l, t, r, b] = self.trim;
+        let (w, h) = (source.0 * (1. - l - r), source.1 * (1. - t - b));
+        let (tw, th) = self.bounds(w, h);
+        let scale = (width + height) / (tw + th).max(f32::EPSILON);
+        (w * scale, h * scale)
+    }
+
     pub fn word_native(self) -> bool {
         self.sharpen == 0 && self.saturation == 0 && self.frame == Frame::None && self.valid()
     }
@@ -290,6 +332,23 @@ fn rotate(img: RgbaImage, degrees: f32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rotation_geometry_is_continuous_and_reversible() {
+        for degrees in [
+            -90., 0., 15., 44.9, 45., 45.1, 89., 90., 120., 135., 270., 350.,
+        ] {
+            let fx = Effects {
+                degrees,
+                ..Default::default()
+            };
+            let (w, h) = fx.bounds(72., 36.);
+            let (x, y) = fx.unrotated(w, h, (400., 200.));
+            assert!(
+                (x - 72.).abs() < 0.001 && (y - 36.).abs() < 0.001,
+                "{degrees} {x} {y}"
+            );
+        }
+    }
     #[test]
     fn geometry_adjustments_and_reset_do_not_accumulate_encoding_loss() {
         let source = encode(

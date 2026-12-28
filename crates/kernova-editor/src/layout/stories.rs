@@ -183,7 +183,18 @@ impl DocumentLayout {
                 layout,
             });
         }
-        if let Some(notes) = self.notes(page, doc, fonts, text_system, &stories) {
+        let footer = stories
+            .iter()
+            .find(|s| s.edge == PageEdge::Footer)
+            .map(|s| s.at.y);
+        if let Some(notes) = Self::notes(
+            &self.pages[page],
+            page + 1 == self.pages.len(),
+            doc,
+            fonts,
+            text_system,
+            footer,
+        ) {
             stories.push(notes);
         }
         stories
@@ -191,20 +202,20 @@ impl DocumentLayout {
 
     // Reuse the normal paragraph shaper for both print and screen. Anchors
     // determine the sheet of a footnote. Endnotes follow the final page.
-    fn notes(
-        &self,
-        page: usize,
+    pub(super) fn notes(
+        page: &super::Page,
+        last: bool,
         doc: &Document,
         fonts: &FontBook,
         system: &WindowTextSystem,
-        other: &[PageStory],
+        footer: Option<Pixels>,
     ) -> Option<PageStory> {
         use kernova_document::{DocumentBuilder, NumberFormat, Run, RunProps, scholar::Content};
-        let geometry = self.pages[page].geometry;
+        let geometry = page.geometry;
         let mut paragraphs = Vec::new();
         let mut foot = 0;
         let mut tail = 0;
-        let mut push = |run: &Run, end: bool| {
+        let mut push = |run: &Run, end: bool, here: bool| {
             let Some(Content::Note { end: kind, spans }) = run.props.content() else {
                 return;
             };
@@ -216,6 +227,9 @@ impl DocumentLayout {
                 NumberFormat::LowerRoman.write(tail)
             } else {
                 foot += 1;
+                if !here {
+                    return;
+                }
                 foot.to_string()
             };
             let mut p = Paragraph::new();
@@ -241,28 +255,40 @@ impl DocumentLayout {
             }
             paragraphs.push(p);
         };
-        let mut seen = std::collections::HashSet::new();
-        for line in &self.pages[page].lines {
-            if !seen.insert(line.block) {
-                continue;
-            }
-            if let Some(p) = doc.paragraph(line.block) {
+        // Reference marks are numbered through the document. Only count
+        // earlier references when this sheet has one. A paragraph spanning
+        // multiple pages contributes only the marks on its visible lines.
+        let mut ranges = HashMap::new();
+        let mut any = false;
+        for line in &page.lines {
+            let range = &line.layout().range;
+            let section = ranges.entry(line.block).or_insert_with(|| {
+                any |= doc.paragraph(line.block).is_some_and(|p| {
+                    p.runs.iter().any(|r| {
+                        matches!(r.props.content(), Some(Content::Note { end: false, .. }))
+                    })
+                });
+                range.clone()
+            });
+            section.end = section.end.max(range.end);
+        }
+        if any {
+            for (block, p) in doc.paragraphs() {
                 let mut offset = 0;
                 for run in &p.runs {
-                    if matches!(run.props.content(), Some(Content::Note { end: false, .. }))
-                        && self.page_of(kernova_document::Position::new(line.block, offset))
-                            == Some(page)
-                    {
-                        push(run, false);
-                    }
+                    push(
+                        run,
+                        false,
+                        ranges.get(&block).is_some_and(|r| r.contains(&offset)),
+                    );
                     offset += run.text.len();
                 }
             }
         }
-        if page + 1 == self.pages.len() {
+        if last {
             for (_, p) in doc.paragraphs() {
                 for run in &p.runs {
-                    push(run, true)
+                    push(run, true, true);
                 }
             }
         }
@@ -275,10 +301,7 @@ impl DocumentLayout {
         }
         .build();
         let layout = Rc::new(Self::of_body(&notes, geometry.content_width, fonts, system));
-        let end = other
-            .iter()
-            .find(|s| s.edge == PageEdge::Footer)
-            .map_or(geometry.height - px(15.), |s| s.at.y - px(5.));
+        let end = footer.map_or(geometry.height - px(15.), |at| at - px(5.));
         let top =
             (geometry.margin_top + geometry.content_height + px(4.)).min(end - layout.height());
         Some(PageStory {

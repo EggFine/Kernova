@@ -45,10 +45,7 @@ impl PictureOperation {
         let old = data.effects();
         let mut fx = old;
         let source = data.original();
-        let (mut w, mut h) = (picture.width, picture.height);
-        if old.turned() {
-            std::mem::swap(&mut w, &mut h)
-        }
+        let (mut w, mut h) = old.unrotated(picture.width, picture.height, source.natural_size());
         let [l, t, r, b] = old.trim;
         let (rw, rh) = (1. - l - r, 1. - t - b);
         match self {
@@ -107,9 +104,7 @@ impl PictureOperation {
         let edited = data.with_effects(fx)?;
         w *= (1. - fx.trim[0] - fx.trim[2]) / rw;
         h *= (1. - fx.trim[1] - fx.trim[3]) / rh;
-        if fx.turned() {
-            std::mem::swap(&mut w, &mut h)
-        }
+        (w, h) = fx.bounds(w, h);
         if self == Self::Reset {
             (w, h) = source.natural_size();
         }
@@ -206,6 +201,15 @@ mod tests {
             .unwrap();
         assert_eq!(restored, picture);
         assert_eq!(pixels(&back), original);
+        let (diagonal, angled) = PictureOperation::Angle(45.).render(&data, picture).unwrap();
+        assert!((diagonal.width - diagonal.height).abs() < 0.001);
+        let (back, _) = PictureOperation::Angle(0.)
+            .render(&angled, diagonal)
+            .unwrap();
+        assert!(
+            (back.width - picture.width).abs() < 0.001
+                && (back.height - picture.height).abs() < 0.001
+        );
         let (_, flipped) = PictureOperation::FlipHorizontal
             .render(&data, picture)
             .unwrap();

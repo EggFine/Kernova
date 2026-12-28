@@ -195,8 +195,15 @@ impl Flow<'_> {
 
     /// Fills the page that starts at `from`, on the sheet that is for it.
     pub fn page(&self, from: FlowPoint, sheet: Sheet) -> Filled {
+        self.page_until(from, sheet, None)
+    }
+
+    pub fn page_until(&self, from: FlowPoint, sheet: Sheet, bottom: Option<Pixels>) -> Filled {
         let geometry = self.sections[sheet.section].geometry;
-        let body = self.sections[sheet.section].body(sheet.kind);
+        let mut body = self.sections[sheet.section].body(sheet.kind);
+        if let Some(bottom) = bottom {
+            body.size.height = body.size.height.min((bottom - body.top()).max(px(20.)));
+        }
         let mut filling = Filling {
             flow: self,
             filled: Filled {

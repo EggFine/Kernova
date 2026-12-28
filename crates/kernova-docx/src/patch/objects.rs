@@ -49,6 +49,26 @@ pub(super) fn reframe(
             w.close(name);
         });
         frame.rename(name);
+        if let Some(descr) = frame.child_mut("wp:docPr") {
+            let name = descr.attr("name").unwrap_or("图片");
+            let base = name
+                .rsplit_once(" [Kernova-group-")
+                .filter(|(_, suffix)| {
+                    suffix
+                        .strip_suffix(']')
+                        .is_some_and(|s| s.parse::<u64>().is_ok())
+                })
+                .map_or(name, |(prefix, _)| prefix);
+            let group = now.placement.map_or(0, |p| p.group);
+            if base != name || group != 0 {
+                let label = if group == 0 {
+                    base.to_owned()
+                } else {
+                    format!("{base} [Kernova-group-{group}]")
+                };
+                descr.set_attr("name", label);
+            }
+        }
         if now.placement.is_none() {
             for attr in [
                 "simplePos",

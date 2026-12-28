@@ -920,6 +920,29 @@ impl<'a> Update<'a> {
                 continue;
             }
             let mut new = flow.page(from, sheet);
+            if self.story.is_none() {
+                let section = &layout.sections[sheet.section];
+                let geometry = section.geometry;
+                let footer = section.edges(sheet.kind).footer.map(|story| {
+                    geometry.height
+                        - geometry.footer
+                        - layout.story_height(story, PageEdge::Footer, &geometry, self.source)
+                });
+                // Measure only the references this page actually reaches.
+                // Refill once, never add and remove space in a loop when a
+                // reference on the last line spills onto the next page.
+                if let Some(note) = DocumentLayout::notes(
+                    &new.page,
+                    new.next.is_none(),
+                    self.doc,
+                    self.source.fonts,
+                    self.source.text_system,
+                    footer,
+                ) && new.bottom > note.at.y - px(4.)
+                {
+                    new = flow.page_until(from, sheet, Some(note.at.y - px(4.)));
+                }
+            }
             if self.story.is_some() {
                 new.page.end_at(new.bottom);
             }

@@ -1133,8 +1133,13 @@ pub(crate) fn write_picture(
     }
     w.open("a:xfrm", &attrs);
     w.empty("a:off", &[("x", "0"), ("y", "0")]);
-    let (sx, sy) = if fx.turned() { (&cy, &cx) } else { (&cx, &cy) };
-    w.empty("a:ext", &[("cx", sx), ("cy", sy)]);
+    let size = if fx.degrees == 0. {
+        (image.width, image.height)
+    } else {
+        data.map_or((image.width, image.height), |d| d.original().natural_size())
+    };
+    let (sx, sy) = fx.unrotated(image.width, image.height, size);
+    w.empty("a:ext", &[("cx", &emu(sx)), ("cy", &emu(sy))]);
     w.close("a:xfrm");
     let geom = match fx.mask {
         Mask::Rectangle => "rect",
