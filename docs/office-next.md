@@ -83,6 +83,21 @@ KERNOVA_TEMPLATE_EXPORT=/tmp/kernova-templates cargo test --locked -p kernova --
 
 安装 `python-docx`、`openpyxl` 和 `python-pptx` 后，运行 `python3 tools/office-check/templates.py /tmp/kernova-templates`，用独立读取器核对表格、图表数据、条件格式、讲者备注和动画目标。
 
+还可以用 LibreOffice 导出预算表，再核对 PDF 中八根柱子的颜色、顺序和高度。这一步需要 PyMuPDF，适用于将图表输出为矢量图形的版本。
+
+```sh
+mkdir -p /tmp/kernova-print
+soffice --headless --convert-to pdf --outdir /tmp/kernova-print /tmp/kernova-templates/月度预算.xlsx
+python3 tools/office-check/templates.py /tmp/kernova-templates --budget-pdf /tmp/kernova-print/月度预算.pdf
+```
+
+[Open XML 验证脚本](../tools/office-check/validate.ps1)在 PowerShell 7.4 及以上版本中用微软 Open XML SDK 的 Office 2019 规则检查文件结构。将可信 NuGet 包内 `lib/net8.0` 下的 `DocumentFormat.OpenXml.dll`、`DocumentFormat.OpenXml.Framework.dll`（均为 3.2.0）和 `System.IO.Packaging.dll`（8.0.1）放在同一目录。这里用 `./sdk` 表示该目录。检查在本地进行，不会修改文件或启动 Office。
+
+```powershell
+$files = Get-ChildItem /tmp/kernova-templates/*.docx,/tmp/kernova-templates/*.xlsx,/tmp/kernova-templates/*.pptx
+./tools/office-check/validate.ps1 -AssemblyPath ./sdk -Files $files.FullName
+```
+
 [大文档测试](../tools/office-check/large.py)需要 Python、PyMuPDF 和图形环境。它生成 5000 个带序号的段落，强制经过三轮 KND 和 DOCX 转换，每轮回读文本，最后逐页校验 PDF 的序号和顺序。Linux 无桌面环境可用 `xvfb-run -a` 运行。
 
 ```sh
