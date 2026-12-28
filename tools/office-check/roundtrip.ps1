@@ -11,15 +11,16 @@ $original = (Resolve-Path -LiteralPath $Report).Path
 if ([IO.Path]::GetExtension($original) -notin '.doc','.docx') { throw 'Supply a Word file' }
 $work = New-Item -ItemType Directory (Join-Path $env:TEMP ("Kernova-" + [guid]::NewGuid()))
 Write-Host "Comparison PDFs and metrics remain in $work"
-function Convert-Report($from, $to) {
-    $proc = Start-Process $exe -ArgumentList ('convert "{0}" "{1}"' -f $from,$to) -Wait -PassThru
+function Convert-Report($from, $to, $mode = 'convert') {
+    $proc = Start-Process $exe -ArgumentList ('{0} "{1}" "{2}"' -f $mode,$from,$to) -Wait -PassThru
     if ($proc.ExitCode -or !(Test-Path -LiteralPath $to)) { throw "Conversion failed for $to" }
 }
 function Measure-Report($path, $label) {
+    Convert-Report $path "$work\$label-kernova.pdf" 'export-pdf'
     $doc = $word.Documents.Open($path, $false, $true, $false)
     try {
         $doc.Repaginate()
-        $doc.ExportAsFixedFormat("$work\$label.pdf", 17)
+        $doc.ExportAsFixedFormat("$work\$label-word.pdf", 17)
         [pscustomobject]@{
             Pass = $label
             Pages = $doc.ComputeStatistics(2)
@@ -38,6 +39,8 @@ try {
     $word.Visible = $false
     $word.DisplayAlerts = 0
     $word.AutomationSecurity = 3
+    $previousLinks = $word.Options.UpdateLinksAtOpen
+    $word.Options.UpdateLinksAtOpen = $false
     $baseline = Measure-Report $original 'original'
     $metrics = @($baseline)
     foreach ($extension in 'docx','doc') {
@@ -61,6 +64,10 @@ try {
     }
     if ($diff) { throw 'Word layout metrics changed. Compare the PDFs.' }
 } finally {
-    $word.Quit(0)
-    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word)
+    try {
+        if ($null -ne $previousLinks) { $word.Options.UpdateLinksAtOpen = $previousLinks }
+    } finally {
+        $word.Quit(0)
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word)
+    }
 }
