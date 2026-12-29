@@ -53,7 +53,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.4"
+version = "0.3.5"
 edition = "2024"
 rust-version = "1.100"
 # Kernova is dual-licensed: GPL-3.0-only, or a commercial license from
@@ -101,6 +101,6 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # such as `{ path = "../../NeoMC/neo-ui/crates/ui" }`, and pin them again
 # once its commits are pushed. Do not run `cargo fmt --all`
 # while they point at a checkout: it formats path dependencies too.
-neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "5e4025ed07f7f4966443d68b0bd22afd32370044" }
-neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "5e4025ed07f7f4966443d68b0bd22afd32370044" }
-neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "5e4025ed07f7f4966443d68b0bd22afd32370044" }
+neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "3c31479d7099178be0ed8a1ea2b2a281f3f481f6" }
+neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "3c31479d7099178be0ed8a1ea2b2a281f3f481f6" }
+neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "3c31479d7099178be0ed8a1ea2b2a281f3f481f6" }
