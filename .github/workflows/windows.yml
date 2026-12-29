@@ -41,6 +41,13 @@ jobs:
             }
           }
           exit $result
+      - name: Check the Office colour comparison with simulated Office data
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'theme-colors'
+          cargo run --locked -p kernova-format --example theme_colors -- $folder
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/office-colors.ps1 $folder
 
   package:
     name: Package
