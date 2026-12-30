@@ -39,7 +39,7 @@ impl Workspace {
                     .child(self.display_name()),
             )
             .when(modified, |row| {
-                row.child(div().flex_shrink_0().text_color(muted).child("· 已修改"))
+                row.child(div().flex_shrink_0().text_color(muted).child("已修改"))
             });
         let mark = crate::assets::app_icon().size_5();
         let find = Button::new("find")
@@ -65,7 +65,7 @@ impl Workspace {
             .ghost()
             .icon(IconName::Save)
             .accessibility_label("保存")
-            .tooltip("保存 (Ctrl+S)")
+            .tooltip(crate::shortcuts::tip(1, "保存", cx))
             .disabled(self.busy)
             .on_click(
                 cx.listener(|this, _, window, cx| this.save_document(&SaveDocument, window, cx)),

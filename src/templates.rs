@@ -22,13 +22,13 @@ pub fn list(cx: &App) -> Vec<(String, Template)> {
     let mut entries = vec![
         ("会议纪要".to_owned(), Template::Document(MINUTES.into())),
         ("实验报告".to_owned(), Template::Document(LAB.into())),
-        ("月度预算 · 工作簿".to_owned(), Template::Budget),
-        ("项目周报 · 演示文稿".to_owned(), Template::Weekly),
+        ("月度预算（工作簿）".to_owned(), Template::Budget),
+        ("项目周报（演示文稿）".to_owned(), Template::Weekly),
     ];
     for extension in &crate::state::current(cx).extensions {
         for (name, content) in &extension.templates {
             entries.push((
-                format!("{} · {name}", extension.name),
+                format!("{name}（{}）", extension.name),
                 Template::Document(content.clone()),
             ));
         }
@@ -142,7 +142,7 @@ fn weekly() -> Result<Presentation, kernova_slides::EditError> {
         for (n, (title, body, notes)) in [
             (
                 "项目周报",
-                "团队名称　·　本周进度",
+                "团队名称　本周进度",
                 "介绍本周目标和需要讨论的事项。",
             ),
             (

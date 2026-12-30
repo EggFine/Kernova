@@ -88,6 +88,9 @@ impl FileWindow for PresentationWindow {
     }
 
     fn pdf(&mut self, window: &mut Window, _: &mut Context<Self>) -> Result<PdfFile, String> {
+        if self.private_file() {
+            return Err("敏感文件不生成共享预览".into());
+        }
         export_presentation_pdf(&self.presentation, &self.fonts, window.text_system())
             .map_err(|error| error.to_string())
     }

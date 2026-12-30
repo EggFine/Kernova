@@ -95,7 +95,7 @@ pub use style::{
     VAlign,
 };
 pub use trail::{Change, Placed};
-pub use transaction::{Transaction, Tx, is_evaluable, normalize_formula};
+pub use transaction::{CopiedCells, Transaction, Tx, is_evaluable, normalize_formula};
 pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 
 // The types the model shares with Kernova's documents.

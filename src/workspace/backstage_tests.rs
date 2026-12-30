@@ -361,7 +361,7 @@ async fn two_windows_share_tabs_and_local_search_but_not_edits(cx: &mut TestAppC
             .update(cx, |e, cx| e.set_document(doc, cx));
         let hits = crate::desk::search("里程碑", cx);
         assert_eq!(hits.len(), 1);
-        assert!(hits[0].1.contains("段落 1") && hits[0].1.contains("项目里程碑"));
+        assert!(hits[0].1.contains("第 1 段") && hits[0].1.contains("项目里程碑"));
         (
             first.read(cx).file_revision(cx),
             second.read(cx).file_revision(cx),
@@ -369,6 +369,33 @@ async fn two_windows_share_tabs_and_local_search_but_not_edits(cx: &mut TestAppC
     });
     settle(other, cx);
     settle(window, cx);
+    for term in ["里程碑", "未找到的名称"] {
+        cx.update_window(window, |_, w, cx| w.click("find-in-files", cx))
+            .unwrap();
+        settle(window, cx);
+        cx.update_window(window, |_, w, cx| w.input(term, cx))
+            .unwrap();
+        settle(window, cx);
+        cx.update_window(window, |_, w, cx| w.click("entry-apply", cx))
+            .unwrap();
+        settle(window, cx);
+        cx.update_window(window, |_, w, cx| {
+            if term == "里程碑" {
+                w.click(("open-hit", 0usize), cx);
+            } else {
+                assert!(w.try_find(("open-hit", 0usize)).is_none());
+            }
+        })
+        .unwrap();
+        settle(window, cx);
+        settle(other, cx);
+        cx.read(|cx| {
+            assert_eq!(
+                second.read(cx).editor.read(cx).selection().head.offset,
+                "项目".len()
+            )
+        });
+    }
     cx.update_window(window, |_, w, cx| {
         assert!(w.try_find("file-tabs").is_some());
         w.click(("split", 1usize), cx);
@@ -389,5 +416,30 @@ async fn two_windows_share_tabs_and_local_search_but_not_edits(cx: &mut TestAppC
                 second.read(cx).file_revision(cx)
             )
         );
+    });
+}
+
+#[gpui_kit::test]
+async fn typing_in_find_respects_a_closed_navigation_pane(cx: &mut TestAppContext) {
+    let (win, view) = open(1080., cx).await;
+    cx.update_window(win, |_, w, cx| w.input("one two three", cx))
+        .unwrap();
+    settle(win, cx);
+    press(win, "ctrl-f", cx);
+    let before = view.update(cx, |s, cx| {
+        assert!(s.navigation.is_some());
+        s.navigation = None;
+        cx.notify();
+        s.editor.read(cx).selection()
+    });
+    settle(win, cx);
+    cx.update_window(win, |_, w, cx| w.input("one", cx))
+        .unwrap();
+    settle(win, cx);
+    cx.read(|cx| {
+        let s = view.read(cx);
+        assert!(s.navigation.is_none());
+        assert_eq!(s.editor.read(cx).selection().head, before.head);
+        assert_eq!(s.editor.read(cx).search_results().len(), 1);
     });
 }

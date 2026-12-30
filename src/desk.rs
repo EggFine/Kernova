@@ -11,37 +11,72 @@ use neo_ui::Button;
 use std::{cell::RefCell, rc::Rc};
 
 type Snapshot = Rc<dyn Fn(&mut App) -> Result<PdfFile, String>>;
-type Contents = Rc<dyn Fn(&App, &str) -> Option<Vec<String>>>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Location {
+    Text(usize),
+    Document(kernova_document::Range),
+    Sheet(kernova_sheet::SheetId, kernova_sheet::CellRef),
+    Slide(usize),
+}
+type Contents = Rc<dyn Fn(&App, &str) -> Option<Vec<(Location, String)>>>;
+type Visit = Rc<dyn Fn(Location, &mut Window, &mut App)>;
+#[derive(Clone, PartialEq)]
+pub struct Hit(pub String, pub String, AnyWindowHandle, Location);
 #[derive(Clone)]
 struct Tab {
     handle: AnyWindowHandle,
     title: Rc<RefCell<String>>,
+    pinned: bool,
+    group: u8,
     capture: Snapshot,
     text: Contents,
+    visit: Visit,
 }
 #[derive(Default)]
 struct Index(Vec<Tab>);
 impl Global for Index {}
+#[derive(Clone)]
+struct DragTab(AnyWindowHandle, String);
+impl Render for DragTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(cx.theme().muted)
+            .rounded_md()
+            .p_2()
+            .child(self.1.clone())
+    }
+}
+fn sort_tabs(cx: &mut App) {
+    cx.global_mut::<Index>()
+        .0
+        .sort_by_key(|t| (!t.pinned, t.group));
+    cx.refresh_windows()
+}
 pub struct Desk {
     handle: AnyWindowHandle,
     title: Rc<RefCell<String>>,
     other: Option<Tab>,
     preview: Entity<Preview>,
-    hits: Vec<(String, String)>,
+    hits: Vec<Hit>,
+    term: String,
 }
 impl Desk {
     pub fn register<W: FileWindow>(
         w: &mut Window,
         cx: &mut Context<W>,
-        text: fn(&W, &App, &str) -> Vec<String>,
+        text: fn(&W, &App, &str) -> Vec<(Location, String)>,
+        visit: fn(&mut W, Location, &mut Window, &mut Context<W>),
     ) -> Entity<Self> {
         let handle = w.window_handle();
         let title = Rc::new(RefCell::new("Kernova".into()));
         let file = cx.weak_entity();
         let source = file.clone();
+        let target = file.clone();
         let tab = Tab {
             handle,
             title: title.clone(),
+            group: 0,
+            pinned: false,
             capture: Rc::new(move |cx| {
                 handle
                     .update(cx, |_, w, cx| {
@@ -50,6 +85,9 @@ impl Desk {
                             .map_err(|e| e.to_string())?
                     })
                     .map_err(|e| e.to_string())?
+            }),
+            visit: Rc::new(move |loc, w, cx| {
+                let _ = target.update(cx, |this, cx| visit(this, loc, w, cx));
             }),
             text: Rc::new(move |cx, q| Some(text(file.upgrade()?.read(cx), cx, q))),
         };
@@ -74,6 +112,7 @@ impl Desk {
             title,
             other: None,
             hits: vec![],
+            term: String::new(),
             preview: cx.new(|_| Preview::default()),
         });
         cx.observe(&desk, |_, _, cx| cx.notify()).detach();
@@ -81,9 +120,36 @@ impl Desk {
             .detach();
         desk
     }
-    pub fn label(&self, name: String) {
-        if *self.title.borrow() != name {
-            self.title.replace(name);
+    pub fn label(desk: &Entity<Self>, name: String, cx: &mut App) {
+        let title = &desk.read(cx).title;
+        if *title.borrow() != name {
+            title.replace(name);
+            if cx.global::<Index>().0.len() > 1 {
+                cx.defer(|cx| cx.refresh_windows());
+            }
+        }
+    }
+    fn find(&mut self, term: &str, cx: &mut Context<Self>) {
+        self.term = term.trim().to_string();
+        self.hits = search(&self.term, cx);
+        cx.notify();
+    }
+    fn jump(&mut self, hit: &Hit, cx: &mut Context<Self>) {
+        // Revalidate the target before jumping. The window, its file or the
+        // matching text may have changed since the user ran the search.
+        self.hits = search(&self.term, cx);
+        cx.notify();
+        if !self.hits.contains(hit) {
+            return;
+        }
+        if let Some(tab) = self.tabs(cx).into_iter().find(|t| t.handle == hit.2) {
+            let location = hit.3;
+            cx.defer(move |cx| {
+                let _ = tab.handle.update(cx, |_, w, cx| {
+                    w.activate_window();
+                    (tab.visit)(location, w, cx)
+                });
+            });
         }
     }
     fn tabs(&self, cx: &App) -> Vec<Tab> {
@@ -174,19 +240,60 @@ impl Render for Desk {
                 label.push('…');
             }
             let h = tab.handle;
-            let mut file = h_flex().flex_none().rounded_sm().child(
-                Button::new(("tab", i))
-                    .ghost()
-                    .compact()
-                    .selected(selected)
-                    .label(label)
-                    .tooltip(title)
-                    .on_click(move |_, _, cx| {
-                        if !selected {
-                            let _ = h.update(cx, |_, w, _| w.activate_window());
-                        }
-                    }),
-            );
+            let drag = DragTab(h, title.clone());
+            let pinned = tab.pinned;
+            let group = tab.group;
+            let mut file = h_flex()
+                .id(("drag-tab", i))
+                .flex_none()
+                .rounded_sm()
+                .on_drag(drag, |item, _, _, cx| cx.new(|_| item.clone()))
+                .on_drop(move |drag: &DragTab, _, cx| {
+                    let tabs = &mut cx.global_mut::<Index>().0;
+                    if let Some(from) = tabs.iter().position(|t| t.handle == drag.0)
+                        && drag.0 != h
+                    {
+                        let mut moved = tabs.remove(from);
+                        moved.group = group;
+                        tabs.insert(i.min(tabs.len()), moved);
+                        sort_tabs(cx)
+                    }
+                })
+                .child(
+                    Button::new(("pin-tab", i))
+                        .compact()
+                        .ghost()
+                        .label(if pinned { "◆" } else { "◇" })
+                        .tooltip(if pinned {
+                            "取消固定"
+                        } else {
+                            "固定标签"
+                        })
+                        .on_click(move |_, _, cx| {
+                            if let Some(t) = cx
+                                .global_mut::<Index>()
+                                .0
+                                .iter_mut()
+                                .find(|t| t.handle == h)
+                            {
+                                t.pinned = !t.pinned
+                            }
+                            sort_tabs(cx)
+                        }),
+                )
+                .child(
+                    Button::new(("tab", i))
+                        .ghost()
+                        .compact()
+                        .selected(selected)
+                        .label(label)
+                        .tooltip(title)
+                        .on_click(move |_, _, cx| {
+                            if !selected {
+                                let _ = h.update(cx, |_, w, _| w.activate_window());
+                            }
+                        }),
+                );
             if !selected {
                 file = file.child(
                     Button::new(("split", i))
@@ -196,6 +303,26 @@ impl Render for Desk {
                         .tooltip("在旁边查看此文件的只读副本")
                         .on_click(cx.listener(move |this, _, w, cx| this.show(tab.clone(), w, cx))),
                 );
+            }
+            if selected {
+                file = file.child(
+                    Button::new(("group-tab", i))
+                        .compact()
+                        .ghost()
+                        .label(if group == 0 { "A" } else { "B" })
+                        .tooltip("切换标签分组，拖放至其他标签可排序或加入同组")
+                        .on_click(move |_, _, cx| {
+                            if let Some(t) = cx
+                                .global_mut::<Index>()
+                                .0
+                                .iter_mut()
+                                .find(|t| t.handle == h)
+                            {
+                                t.group = 1 - t.group
+                            }
+                            sort_tabs(cx)
+                        }),
+                )
             }
             row = row.child(file);
         }
@@ -212,7 +339,7 @@ impl Render for Desk {
             .child(row.test_support());
         if let Some(tab) = other {
             let label = format!(
-                "只读 · {}",
+                "{}（只读）",
                 tab.title.borrow().chars().take(14).collect::<String>()
             );
             bar = bar
@@ -249,28 +376,23 @@ impl Render for Desk {
                         w,
                         cx,
                         move |v, _, cx| {
-                            let hits = search(&v[0], cx);
-                            if hits.is_empty() {
-                                return Err("未找到匹配内容。".into());
-                            }
-                            let _ = weak.update(cx, |this, cx| {
-                                this.hits = hits;
-                                cx.notify();
-                            });
+                            let _ = weak.update(cx, |this, cx| this.find(&v[0], cx));
                             Ok(())
                         },
                     );
                 })),
         );
         let mut top = v_flex().w_full().flex_none().child(bar);
-        if !self.hits.is_empty() {
+        if !self.term.is_empty() {
             let mut results = v_flex()
                 .id("open-file-hits")
                 .w_full()
                 .max_h(px(168.))
                 .overflow_y_scroll()
                 .px_2();
-            for (i, (source, text)) in self.hits.iter().enumerate() {
+            for (i, hit) in self.hits.iter().enumerate() {
+                let Hit(source, text, _, _) = hit;
+                let target = hit.clone();
                 let reference = format!("{text} 〔{source}〕");
                 results = results.child(
                     h_flex()
@@ -283,7 +405,13 @@ impl Render for Desk {
                                 .min_w_0()
                                 .truncate()
                                 .text_sm()
-                                .child(format!("{source}   {text}")),
+                                .child(format!("{source}   {text}"))
+                                .id(("open-hit", i))
+                                .test_support()
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.jump(&target, cx)),
+                                ),
                         )
                         .child(
                             Button::new(("cite", i))
@@ -304,7 +432,8 @@ impl Render for Desk {
                         .justify_between()
                         .px_2()
                         .child(format!(
-                            "{} 条本地结果，每份文件最多显示 20 条",
+                            "“{}” 显示 {} 条结果，每份文件最多 20 条",
+                            self.term,
                             self.hits.len()
                         ))
                         .child(
@@ -313,6 +442,7 @@ impl Render for Desk {
                                 .compact()
                                 .label("收起")
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.term.clear();
                                     this.hits.clear();
                                     cx.notify();
                                 })),
@@ -326,7 +456,7 @@ impl Render for Desk {
 
 /// Local search reads other windows only on demand. No document content is
 /// cached in the global tab registry.
-pub fn search(term: &str, cx: &App) -> Vec<(String, String)> {
+pub fn search(term: &str, cx: &App) -> Vec<Hit> {
     let query = term.trim().to_lowercase();
     if query.is_empty() {
         return vec![];
@@ -335,8 +465,8 @@ pub fn search(term: &str, cx: &App) -> Vec<(String, String)> {
     if let Some(index) = cx.try_global::<Index>() {
         for tab in &index.0 {
             if let Some(lines) = (tab.text)(cx, &query) {
-                for line in lines {
-                    results.push((tab.title.borrow().clone(), line));
+                for (loc, line) in lines {
+                    results.push(Hit(tab.title.borrow().clone(), line, tab.handle, loc));
                 }
             }
             if results.len() >= 100 {
@@ -348,6 +478,18 @@ pub fn search(term: &str, cx: &App) -> Vec<(String, String)> {
     results
 }
 
+/// Map the folded match back to a UTF-8 boundary in the original line.
+pub fn offset(source: &str, query: &str) -> Option<usize> {
+    let mut at = source.to_lowercase().find(query)?;
+    for (i, ch) in source.char_indices() {
+        let size: usize = ch.to_lowercase().map(char::len_utf8).sum();
+        if at < size {
+            return Some(i);
+        }
+        at -= size;
+    }
+    None
+}
 /// Preserve the matched text even if it occurs late in a long paragraph.
 pub fn excerpt(source: &str, query: &str) -> Option<String> {
     let folded = source.to_lowercase();

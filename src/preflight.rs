@@ -4,7 +4,7 @@ use gpui_kit::{component::v_flex, *};
 use kernova_format::Format;
 use neo_ui::{Dialog, DialogFooter};
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Report {
     items: Vec<String>,
     extra: usize,
@@ -21,7 +21,7 @@ impl Report {
 
     pub(crate) fn include(&mut self, target: &str, other: Report) {
         for note in other.items {
-            self.add(|| format!("{target} · {note}"));
+            self.add(|| format!("{target}　{note}"));
         }
         self.extra += other.extra;
     }
@@ -79,7 +79,7 @@ pub(crate) fn word(doc: &kernova_document::Document, format: Format) -> Report {
     for (number, (_, p)) in doc.paragraphs().enumerate() {
         for (index, run) in p.runs.iter().enumerate() {
             let mut add = |note: &str| {
-                report.add(|| format!("第 {} 段 · 第 {} 项　{note}", number + 1, index + 1))
+                report.add(|| format!("第 {} 段第 {} 项　{note}", number + 1, index + 1))
             };
             if let Some(pic) = run.props.image.as_deref()
                 && let Some(data) = doc.image(pic.image)
@@ -130,27 +130,19 @@ pub(crate) fn word(doc: &kernova_document::Document, format: Format) -> Report {
 
 pub(crate) fn sheet(book: &kernova_sheet::Workbook, csv: bool) -> Report {
     let mut report = Report::default();
+    if csv {
+        for (name, message) in kernova_format::workbook::csv_losses(book) {
+            report.add(|| format!("{name}　{message}"));
+        }
+        return report;
+    }
     for sheet in book.sheets() {
         let name = sheet.name();
         for (at, cell) in sheet.cells() {
-            if let Some(f) = cell.formula_text() {
-                if csv {
-                    report.add(|| format!("{name}!{at}　CSV 只写入公式结果。"));
-                } else if f.contains("GROUPBY(") || f.contains("PIVOTBY(") {
-                    report
-                        .add(|| format!("{name}!{at}　交叉汇总公式需要支持动态数组函数的 Excel。"));
-                }
-            }
-        }
-        if csv {
-            for rule in &sheet.props().highlights {
-                report.add(|| format!("{name}!{}　CSV 不包含条件格式。", rule.range));
-            }
-            for (i, _) in sheet.objects().iter().enumerate() {
-                report.add(|| format!("{name} · 对象 {}　CSV 不包含图表或插图。", i + 1));
-            }
-            if !sheet.props().comments.is_empty() || !sheet.props().notes.is_empty() {
-                report.add(|| format!("{name}　CSV 不包含批注和备注。"));
+            if let Some(f) = cell.formula_text()
+                && (f.contains("GROUPBY(") || f.contains("PIVOTBY("))
+            {
+                report.add(|| format!("{name}!{at}　交叉汇总公式需要支持动态数组函数的 Excel。"));
             }
         }
     }

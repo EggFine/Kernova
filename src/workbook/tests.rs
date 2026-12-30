@@ -2924,3 +2924,141 @@ async fn a_million_cells_in_the_window(cx: &mut TestAppContext) {
     type_cell(window, "12345", cx);
     println!("typing a number: {:.1} ms", ms(start));
 }
+
+#[gpui_kit::test]
+async fn recovered_copy_never_overwrites_a_changed_source(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("external.kns");
+    let orphan = crate::recovery::abandoned_copy(&path, crate::recovery::CopyKind::Workbook);
+    write_sample(
+        dir.path(),
+        path.file_name().unwrap().to_str().unwrap(),
+        WorkbookFormat::Native,
+    );
+    let before = std::fs::read(&path).unwrap();
+    let (win, v) = open_book(cx).await;
+    act_book(win, &v, cx, move |s, w, cx| s.recover_one(orphan, w, cx));
+    press(win, "ctrl-s", cx);
+    cx.simulate_new_path_selection(|_| None);
+    settle(win, cx);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    press(win, "ctrl-s", cx);
+    let recovered = path.with_file_name(format!(
+        "copy.{}",
+        path.extension().unwrap().to_str().unwrap()
+    ));
+    cx.simulate_new_path_selection(|_| Some(recovered.clone()));
+    settle(win, cx);
+    assert!(recovered.is_file());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui_kit::test]
+async fn csv_warns_when_only_a_note_would_be_lost(cx: &mut TestAppContext) {
+    let dir = folder("note-to-csv", cx);
+    let mut wb = Workbook::new();
+    let id = wb.active();
+    wb.edit(Origin::User, |tx| {
+        tx.set_input(id, CellRef::new(0, 0), "draft")?;
+        tx.set_note(
+            id,
+            CellRef::new(0, 0),
+            Some(kernova_sheet::Note {
+                author: "Ada".into(),
+                text: kernova_slides::TextBody::from_text("This note should survive"),
+                ..Default::default()
+            }),
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let path = dir.join("note.kns");
+    let csv = dir.join("out.csv");
+    kernova_format::workbook::save(&path, WorkbookFormat::Native, &wb).unwrap();
+    let (w, b) = open_book(cx).await;
+    load(w, &b, path, cx);
+    let n = cx.read(|cx| {
+        b.read(cx).sheet_grid(cx).workbook.sheets()[0]
+            .props()
+            .notes
+            .len()
+    });
+    press(w, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(csv.clone()));
+    settle(w, cx);
+    assert_eq!(n, 1);
+    assert!(kernova_format::workbook::loses_in_csv(&wb));
+    assert!(!csv.exists());
+    press(w, "escape", cx);
+    assert!(!csv.exists());
+}
+
+#[gpui_kit::test]
+async fn completed_output_names_require_overwrite_consent(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, v) = open_book(cx).await;
+    type_cell(w, "new book", cx);
+    let dest = dir.path().join("budget.v2.kns");
+    let noext = dir.path().join("budget.v2");
+    std::fs::write(&dest, b"existing-data").unwrap();
+    let existing = dir.path().join("budget.kns");
+    std::fs::write(&existing, b"existing-data").unwrap();
+    press(w, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(noext.clone()));
+    settle(w, cx);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"existing-data");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"existing-data");
+    assert!(!noext.exists());
+    press(w, "escape", cx);
+    let pdf = dir.path().join("other.pdf");
+    std::fs::write(&pdf, b"existing-pdf").unwrap();
+    act_book(w, &v, cx, |s, w, cx| s.export_pdf(w, cx));
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("other")));
+    settle(w, cx);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"existing-pdf");
+    press(w, "escape", cx);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"existing-pdf");
+}
+
+#[gpui_kit::test]
+async fn cut_preserves_subsequent_input(cx: &mut TestAppContext) {
+    paste_snapshot("ctrl-x", cx).await;
+}
+#[gpui_kit::test]
+async fn copy_pastes_the_original_value(cx: &mut TestAppContext) {
+    paste_snapshot("ctrl-c", cx).await;
+}
+async fn paste_snapshot(key: &str, cx: &mut TestAppContext) {
+    let _d = folder(key, cx);
+    let (w, b) = open_book(cx).await;
+    go_to(w, &b, "A1", cx);
+    type_cell(w, "before", cx);
+    assert_eq!(shown(&b, "A1", cx), "before");
+    go_to(w, &b, "A1", cx);
+    press(w, key, cx);
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|v| v.text()));
+    go_to(w, &b, "A1", cx);
+    type_cell(w, "after", cx);
+    assert_eq!(shown(&b, "A1", cx), "after");
+    go_to(w, &b, "C2", cx);
+    let pasted = cx.update(|cx| cx.read_from_clipboard().and_then(|v| v.text()));
+    press(w, "ctrl-v", cx);
+    assert_eq!(copied.as_deref(), Some("before\r\n"));
+    assert_eq!(pasted, copied);
+    assert_eq!(shown(&b, "A1", cx), "after");
+    assert_eq!(shown(&b, "C2", cx), "before");
+}
+
+#[gpui_kit::test]
+async fn identical_external_text_cannot_move_the_cut_range(cx: &mut TestAppContext) {
+    let _dir = folder("foreign-clipboard", cx);
+    let (w, b) = open_book(cx).await;
+    type_cell(w, "same", cx);
+    go_to(w, &b, "A1", cx);
+    press(w, "ctrl-x", cx);
+    cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("same\r\n".into())));
+    go_to(w, &b, "C2", cx);
+    press(w, "ctrl-v", cx);
+    assert_eq!(shown(&b, "A1", cx), "same");
+    assert_eq!(shown(&b, "C2", cx), "same");
+}

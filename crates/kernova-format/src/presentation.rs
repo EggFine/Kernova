@@ -191,8 +191,17 @@ pub fn save(
     format: PresentationFormat,
     presentation: &Presentation,
 ) -> Result<Saved, FormatError> {
+    save_checked(path, format, presentation, None)
+}
+
+pub fn save_checked(
+    path: &Path,
+    format: PresentationFormat,
+    presentation: &Presentation,
+    expected: Option<&FileStamp>,
+) -> Result<Saved, FormatError> {
     let mut saved = Saved::default();
-    save_with(path, || {
+    crate::save_as(path, false, expected, || {
         if format != PresentationFormat::Pptx {
             return export(format, presentation);
         }

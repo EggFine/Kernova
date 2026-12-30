@@ -64,6 +64,24 @@ fn marker(line: &str) -> Option<(Mark, usize)> {
     None
 }
 
+/// The first editable character of a displayed block. A cursor brought
+/// across from column zero must not insert before a hidden heading marker.
+pub(super) fn writing_prefix(line: &str) -> usize {
+    let mut rest = line;
+    while let Some(inner) = rest.strip_prefix("> ") {
+        rest = inner;
+    }
+    let skip = heading(rest);
+    if skip != 0 {
+        return line.len() - rest.len() + skip;
+    }
+    let item = rest.trim_start_matches([' ', '\t']);
+    if let Some((_, n)) = marker(item) {
+        return line.len() - item.len() + n;
+    }
+    line.len() - rest.len()
+}
+
 /// Add a matching marker on Enter, or finish a list on a blank item.
 /// Do not turn an example inside a fenced block into an actual list.
 pub(super) fn continuation(
@@ -404,5 +422,113 @@ mod tests {
         }
         assert!(continue_after("```\n- hi").is_none());
         assert_eq!(apply("- ", continue_after("- ").unwrap()).0, "");
+    }
+}
+
+/// A visual selection can cut through the end of one run and the start
+/// of another. Keep the delimiters belonging to unselected text paired,
+/// including link targets. The caller passes spans for this exact buffer.
+pub(super) fn visual_change(
+    text: &Rope,
+    spans: &[(Range<usize>, kernova_markdown::writing::Ink)],
+    mut at: Range<usize>,
+    typed: &str,
+) -> Change {
+    use kernova_markdown::writing::Ink;
+    let mut left = String::new();
+    let mut right = String::new();
+    if !at.is_empty() {
+        // The parser emits outer runs before their children. Visiting
+        // children first allows the last deletion to unwrap nested runs.
+        for (r, ink) in spans.iter().rev() {
+            if r.start >= at.end || r.end <= at.start || at.start <= r.start && at.end >= r.end {
+                continue;
+            }
+            let width = match ink {
+                Ink::Strong => 2,
+                Ink::Emphasis => 1,
+                Ink::Strike => {
+                    if text.slice(r.clone()).chars().take(2).eq(['~', '~']) {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                Ink::Code => {
+                    let raw = text.slice(r.clone());
+                    if raw.chars().any(|c| c == '\n') {
+                        continue;
+                    }
+                    raw.chars().take_while(|c| *c == '`').count()
+                }
+                Ink::Link => 1,
+                _ => continue,
+            };
+            if width == 0 || r.len() <= width * 2 {
+                continue;
+            }
+            let end = if *ink == Ink::Link {
+                let raw = text.slice(r.clone()).to_string();
+                if !raw.starts_with('[') || !raw.ends_with(')') {
+                    continue;
+                }
+                let Some(split) = raw.find("](") else {
+                    continue;
+                };
+                r.start + split
+            } else {
+                r.end - width
+            };
+            let start = r.start + width;
+            if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                continue;
+            }
+            if at.start <= start
+                && at.end >= end
+                && (typed.is_empty() || at.start < r.start || at.end > r.end)
+            {
+                at = at.start.min(r.start)..at.end.max(r.end);
+            } else if at.start > start && at.start <= end && at.end >= r.end {
+                left.push_str(&text.slice(end..r.end).to_string());
+            } else if at.start <= r.start && at.end >= start && at.end < end {
+                right.insert_str(0, &text.slice(r.start..start).to_string());
+            }
+        }
+    }
+    left.push_str(typed);
+    Change::wrap(at, &left, "", &right)
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::{Rope, visual_change};
+    use kernova_markdown::writing::Index;
+
+    #[test]
+    fn a_selection_across_two_runs_does_not_orphan_markup() {
+        for (text, selection, typed, expected) in [
+            (
+                "a **甲乙** 和 [丙丁](url)",
+                "乙** 和 [丙",
+                "x",
+                "a **甲**x[丁](url)",
+            ),
+            ("**甲**", "甲", "", ""),
+            ("a *乙*", "乙", "甲", "a *甲*"),
+            ("`示例`", "示例", "", ""),
+            ("[例子](x) 与书", "子](x) 与", "", "[例](x)书"),
+            ("~~~\n**示例**\n~~~", "示例", "", "~~~\n****\n~~~"),
+        ] {
+            let start = text.find(selection).unwrap();
+            let edit = visual_change(
+                &Rope::from(text),
+                &Index::parse(text).spans,
+                start..start + selection.len(),
+                typed,
+            );
+            let mut actual = text.to_string();
+            actual.replace_range(edit.at, &edit.value);
+            assert_eq!(actual, expected);
+        }
     }
 }

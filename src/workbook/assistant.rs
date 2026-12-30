@@ -105,6 +105,9 @@ impl FileWindow for WorkbookWindow {
     }
 
     fn pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<PdfFile, String> {
+        if self.private_file() {
+            return Err("敏感文件不生成共享预览".into());
+        }
         let fonts = FontBook::new(window.text_system().all_font_names());
         let workbook = &self.sheet_grid(cx).workbook;
         export_workbook_pdf(workbook, &fonts, window.text_system())

@@ -18,6 +18,7 @@
 | `kernova-pptx` | PPTX 导入导出 |
 | `kernova-pdf` | 读入 PDF 的文字，变成 Kernova 文档 |
 | `kernova-markdown` | Markdown 导入导出、源码换行处理、大纲和语法索引 |
+| `kernova-text` | 编码、逐行换行信息、结构索引、局部修改、文件夹搜索、笔记链接和数据网格 |
 | `kernova-editor` | 编辑器：断行、排版分页、绘制、光标选区、输入法；文档、表格和演示文稿的 PDF 导出 |
 | `kernova-ai` | 和 AI 服务商对话：Claude、OpenAI 和兼容 OpenAI 接口的地址，边生成边收，调用工具 |
 | `kernova-connect` | 连接用户自己加的 MCP 服务器：网上的服务和这台电脑上的程序，检查工具说明与返回内容 |
@@ -26,11 +27,21 @@
 
 ## 打开和保存
 
-三个编辑窗口都通过 `kernova-format` 的 `open_for_editing` 打开文件。解析和计算 `FileStamp` 使用同一份字节，保存前据此检查外部修改。命令行转换仍可使用 `open`，无需计算指纹。
+办公工作区通过 `kernova-format` 的 `open_for_editing` 打开文件。文档窗口先在 `src/workspace/text.rs` 判断是否打开原文。UTF-8 Markdown 会把探测时读取的同一份字节和指纹交给 `open_snapshot_for_editing`。解析和计算 `FileStamp` 使用同一份字节，保存前据此检查外部修改。命令行转换仍可使用 `open`，无需计算指纹。
 
 `src/versions.rs` 的 `save` 负责检查冲突、暂存旧版本、调用写入函数和提交历史记录。检测到冲突时不会调用写入函数。写入失败会丢弃暂存副本，保留已有历史。写入成功后若历史记录提交失败，界面会单独提示。
 
 文档窗口在 `src/workspace/saving.rs` 中捕获保存时的内容。普通文档记住保存时的修订号。Markdown 编辑器把源码缓冲区的快照交给后台线程，写入时恢复 BOM 和原有换行方式，崩溃恢复也使用这份源码。转换为其他格式时使用分页文档生成副本，继续编辑原 Markdown 文件。保存完成时只确认已写入的内容，保存期间输入的文字仍算未保存。
+
+## 原文与配置
+
+[文本工作区](text-editor.md) 和 Markdown 共享 GPUI 的 `EditorState`。原文模式的 `text::Session` 保存语言、编码、逐行换行、只读状态以及结构工具。普通保存使用不可变的 Rope 快照。后台还原换行和编码，反向解码核对后写入同目录临时文件。替换前再核对文件指纹。恢复稿以独立副本打开。
+
+`kernova-text` 使用 LF 规范化后的 UTF-8 字节区间。`structure.rs` 为值、键、容器及问题建立索引。`json.rs` 负责从语法范围生成局部编辑和转换副本。`src/workspace/text/structure.rs` 只允许同一缓冲区的最新分析结果更新界面。每个窗口同时最多运行一次全文索引，期间产生的编辑会合并为下一次请求。树形列表按可见行绘制，折叠和查找时缓存过滤后的节点编号。
+
+`project.rs` 使用已打开的缓冲区快照或磁盘原件生成逐文件差异。回写前分别复核缓冲区内容和磁盘字节。已打开文件通过自己的撤销链修改。磁盘操作部分成功时也记录成功项以供回滚。`project/library.rs` 从文件头和代码块提取局部区间，点击属性时按原文件偏移定位。`split.rs` 将第二视图的变更映射到主编辑器，保留独立滚动和选区。
+
+[回归与性能记录](text-editor-validation.md) 包含复测命令、已验证样本和平台限制。
 
 ## 编辑器的段落缓存
 

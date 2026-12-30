@@ -204,8 +204,17 @@ pub fn save(
     format: WorkbookFormat,
     workbook: &Workbook,
 ) -> Result<Saved, FormatError> {
+    save_checked(path, format, workbook, None)
+}
+
+pub fn save_checked(
+    path: &Path,
+    format: WorkbookFormat,
+    workbook: &Workbook,
+    expected: Option<&FileStamp>,
+) -> Result<Saved, FormatError> {
     let mut saved = Saved::default();
-    save_with(path, || {
+    crate::save_as(path, false, expected, || {
         if format != WorkbookFormat::Xlsx {
             return export(format, workbook);
         }
@@ -227,15 +236,50 @@ pub fn loses_macros(path: &Path, format: WorkbookFormat, workbook: &Workbook) ->
     format == WorkbookFormat::Xlsx && !is_macro_enabled(path) && kernova_xlsx::has_macros(workbook)
 }
 
-/// Whether saving as CSV loses anything but the active sheet's plain
-/// values: other sheets, formulas, or formatting.
+/// One entry per affected sheet and feature. The save warning and
+/// compatibility inspector use the same list, even for otherwise blank sheets.
+pub fn csv_losses(workbook: &Workbook) -> impl Iterator<Item = (&str, &'static str)> {
+    workbook.sheets().iter().flat_map(|sheet| {
+        let props = sheet.props();
+        let mut formulas = false;
+        let mut styles = false;
+        for (_, cell) in sheet.cells() {
+            formulas |= cell.formula_text().is_some();
+            styles |= !cell.style.is_default();
+            if formulas && styles {
+                break;
+            }
+        }
+        [
+            (sheet.id() != workbook.active(), "CSV 不包含其他工作表。"),
+            (
+                !props.notes.is_empty() || !props.comments.is_empty(),
+                "CSV 不包含批注和备注。",
+            ),
+            (formulas, "CSV 只写入公式结果。"),
+            (styles, "CSV 不包含单元格格式。"),
+            (
+                !props.highlights.is_empty() || !props.visuals.is_empty(),
+                "CSV 不包含条件格式。",
+            ),
+            (!props.merges.is_empty(), "CSV 不保留合并单元格。"),
+            (!sheet.objects().is_empty(), "CSV 不包含图表或插图。"),
+            (
+                !props.tables.is_empty() || props.pivot.is_some() || props.filter.is_some(),
+                "CSV 不保留表格结构、数据透视表和筛选规则。",
+            ),
+            (
+                !props.columns.is_empty() || !props.rows.is_empty() || props.frozen.is_some(),
+                "CSV 不保留行高、列宽和冻结窗格。",
+            ),
+        ]
+        .into_iter()
+        .filter_map(move |(lost, message)| lost.then_some((sheet.name(), message)))
+    })
+}
+
 pub fn loses_in_csv(workbook: &Workbook) -> bool {
-    workbook.sheets().len() > 1
-        || workbook.sheets().iter().any(|sheet| {
-            sheet
-                .cells()
-                .any(|(_, cell)| cell.formula_text().is_some() || !cell.style.is_default())
-        })
+    csv_losses(workbook).next().is_some()
 }
 
 /// Saves a workbook as a `.kns` file to read back after a crash; see
@@ -298,6 +342,72 @@ mod tests {
         assert_eq!(WorkbookFormat::sniff(&xlsx), Some(WorkbookFormat::Xlsx));
         assert_eq!(crate::Format::sniff(&native), None);
         assert_eq!(crate::Format::sniff(&xlsx), None);
+    }
+
+    #[test]
+    fn csv_warns_for_each_feature_even_in_isolation() {
+        use kernova_sheet::{
+            Anchor, CellRange, CellStyle, EditError, Object, ObjectKind, SheetId, Tx,
+            analysis::{Comparison, Highlight},
+        };
+
+        fn check(label: &str, edit: impl FnOnce(&mut Tx<'_>, SheetId) -> Result<(), EditError>) {
+            let mut book = Workbook::new();
+            let sheet = book.active();
+            book.edit(Origin::User, |tx| edit(tx, sheet)).unwrap();
+            let warnings: Vec<_> = csv_losses(&book).map(|(_, message)| message).collect();
+            assert_eq!(warnings.len(), 1, "{label}: {warnings:?}");
+            assert!(warnings[0].contains(label), "{label}: {warnings:?}");
+            assert!(loses_in_csv(&book));
+        }
+
+        let at = CellRef::new(0, 0);
+        let range = CellRange::new(at, CellRef::new(1, 1));
+        let mut plain = Workbook::new();
+        let id = plain.active();
+        plain
+            .edit(Origin::User, |tx| tx.set_input(id, at, "text"))
+            .unwrap();
+        assert!(!loses_in_csv(&plain));
+        check("其他工作表", |tx, _| {
+            tx.add_sheet(None, None).map(|_| ())
+        });
+        check("公式结果", |tx, id| tx.set_input(id, at, "=2+3"));
+        check("单元格格式", |tx, id| {
+            tx.set_style(
+                id,
+                range,
+                CellStyle {
+                    number_format: Some("0.00".into()),
+                    ..Default::default()
+                },
+            )
+        });
+        check("合并单元格", |tx, id| tx.merge(id, range));
+        check("列宽", |tx, id| tx.set_column_width(id, 0, Some(18.0)));
+        check("冻结窗格", |tx, id| tx.freeze(id, Some(range.end)));
+        check("筛选规则", |tx, id| tx.set_auto_filter(id, Some(range)));
+        check("条件格式", |tx, id| {
+            tx.highlights(
+                id,
+                vec![Highlight {
+                    range,
+                    comparison: Comparison::AtLeast,
+                    threshold: 1.0,
+                    rgb: 0xabcdef,
+                }],
+            )
+        });
+        check("插图", |tx, id| {
+            let anchor = Anchor::Page {
+                x: 0,
+                y: 0,
+                width: 120000,
+                height: 120000,
+            };
+            let object = Object::new("test", anchor, ObjectKind::Shape(Box::default()));
+            tx.add_object(id, object).map(|_| ())
+        });
     }
 
     #[test]

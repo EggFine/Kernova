@@ -1,7 +1,7 @@
 //! Capture an immutable save request on the UI thread. Commit only the
 //! revision actually written, even when the user keeps typing meanwhile.
 
-use super::{AfterSave, FileInfo, Workspace, format_label, markdown};
+use super::{AfterSave, FileInfo, Workspace, format_label, markdown, text};
 use crate::versions::{self, Written};
 use gpui_kit::*;
 use kernova_document::{Document, Revision};
@@ -12,30 +12,42 @@ use std::path::Path;
 
 pub(super) enum Snapshot {
     Markdown(markdown::Snapshot),
+    Text(text::Snapshot),
     Document(Box<Document>, Revision),
     ConvertedCopy(Box<Document>),
 }
 
 enum SavedRevision {
     Markdown(Source),
+    Text(text::Baseline),
     Document(Revision),
     ConvertedCopy,
 }
 
 impl Snapshot {
-    fn write(self, path: &Path, format: Format) -> Result<(Saved, SavedRevision), FormatError> {
+    fn write(
+        self,
+        path: &Path,
+        format: Format,
+        known: Option<&FileStamp>,
+    ) -> Result<(Saved, SavedRevision), FormatError> {
         match self {
+            Self::Text(source) => {
+                let (saved, base) = source.write(path, known)?;
+                Ok((saved, SavedRevision::Text(base)))
+            }
             Self::Markdown(source) => {
                 let text = source.encode();
-                let saved = kernova_format::save_markdown_source(path, &text)?;
+                let saved =
+                    kernova_format::save_source_bytes_checked(path, text.as_bytes(), known)?;
                 Ok((saved, SavedRevision::Markdown(Source::new(&text))))
             }
             Self::Document(doc, revision) => Ok((
-                kernova_format::save(path, format, &doc)?,
+                kernova_format::save_checked(path, format, &doc, known)?,
                 SavedRevision::Document(revision),
             )),
             Self::ConvertedCopy(doc) => Ok((
-                kernova_format::save(path, format, &doc)?,
+                kernova_format::save_checked(path, format, &doc, known)?,
                 SavedRevision::ConvertedCopy,
             )),
         }
@@ -46,6 +58,9 @@ impl Workspace {
     /// A regular save and a recovery copy use the same authoritative buffer.
     pub(super) fn save_snapshot(&self, cx: &App) -> Snapshot {
         if let Some(md) = &self.markdown {
+            if let Some(t) = &self.text {
+                return Snapshot::Text(t.snapshot(md, cx));
+            }
             return Snapshot::Markdown(md.snapshot(cx));
         }
         let editor = self.editor.read(cx);
@@ -65,17 +80,24 @@ impl Workspace {
             return;
         }
         file.dropped.clear();
-        let snapshot = if self.markdown.is_some() && file.format != Format::Markdown {
-            self.project_markdown(cx);
-            Snapshot::ConvertedCopy(Box::new(self.editor.read(cx).document().clone()))
-        } else {
-            self.save_snapshot(cx)
-        };
+        if self.text.as_ref().is_some_and(|t| t.readonly()) {
+            self.notify(Toast::warning("只读预览不能写入，请先确认编码"), window, cx);
+            return;
+        }
+        let snapshot =
+            if self.text.is_none() && self.markdown.is_some() && file.format != Format::Markdown {
+                self.project_markdown(cx);
+                Snapshot::ConvertedCopy(Box::new(self.editor.read(cx).document().clone()))
+            } else {
+                self.save_snapshot(cx)
+            };
         self.busy = true;
         cx.notify();
         let path = file.path.clone();
         let task = cx.background_spawn(async move {
-            versions::save(&path, known.as_ref(), || snapshot.write(&path, file.format))
+            versions::save(&path, known.as_ref(), || {
+                snapshot.write(&path, file.format, known.as_ref())
+            })
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -122,6 +144,11 @@ impl Workspace {
                 let message = format!("已导出 {} 副本，Markdown 源文件仍在编辑。", format.name());
                 self.notify(Toast::info(message), window, cx);
                 return;
+            }
+            SavedRevision::Text(base) => {
+                self.file = Some(file.clone());
+                self.text_saved(base, cx);
+                false
             }
             SavedRevision::Markdown(source) => {
                 let moved = self

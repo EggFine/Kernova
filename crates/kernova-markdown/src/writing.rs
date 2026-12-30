@@ -169,6 +169,11 @@ pub struct Index {
     pub images: Vec<String>,
 }
 
+/// Byte offset of the body without building the outline and syntax index.
+pub fn body_start(text: &str) -> usize {
+    text.len() - front_matter::split(text).1.len()
+}
+
 impl Index {
     /// A marker here is an example or metadata, not a list to continue.
     pub fn literal_at(&self, offset: usize) -> bool {

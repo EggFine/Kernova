@@ -243,7 +243,7 @@ fn table(p: Pivot, fields: &[Field], output: CellRange, id: u32) -> String {
     w.empty(
         "dataField",
         &[
-            ("name", &format!("{} · {label}", p.aggregate.name())),
+            ("name", &format!("{}（{label}）", p.aggregate.name())),
             ("fld", &relative(p.value)),
             ("subtotal", subtotal(p.aggregate)),
         ],

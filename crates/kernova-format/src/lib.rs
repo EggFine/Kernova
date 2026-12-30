@@ -46,6 +46,8 @@ pub enum Format {
     /// CommonMark with the GitHub extensions; keeps structure and basic
     /// formatting.
     Markdown,
+    /// Raw editor sessions only. Excluded from the document conversion formats.
+    Text,
 }
 
 impl Format {
@@ -67,6 +69,7 @@ impl Format {
             Format::Native => &["knd"],
             Format::Docx => &["docx", "docm", "dotx", "dotm"],
             Format::Doc => &["doc"],
+            Format::Text => &["txt"],
             Format::Markdown => &["md", "markdown"],
         }
     }
@@ -114,6 +117,7 @@ impl Format {
             Format::Native => "Kernova Document",
             Format::Docx => "Word Document",
             Format::Doc => "Word 97–2003 Document",
+            Format::Text => "纯文本",
             Format::Markdown => "Markdown",
         }
     }
@@ -125,6 +129,7 @@ impl Format {
             Format::Docx => {
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             }
+            Format::Text => "text/plain",
             Format::Markdown => "text/markdown",
         }
     }
@@ -135,7 +140,7 @@ impl Format {
     pub fn lost_on_saving(self, warnings: &[String]) -> Vec<String> {
         match self {
             Format::Docx => Vec::new(),
-            Format::Native | Format::Markdown | Format::Doc => warnings.to_vec(),
+            Format::Native | Format::Text | Format::Markdown | Format::Doc => warnings.to_vec(),
         }
     }
 
@@ -166,6 +171,8 @@ pub enum FormatError {
     WriteDoc(&'static str),
     #[error("保存格式和目标文件的扩展名不匹配。请用 .doc 保存 Word 97–2003 文档。")]
     WrongDocTarget,
+    #[error("写入期间原文件已变化，请核对后再保存。")]
+    Changed,
     #[error(transparent)]
     Xlsx(#[from] XlsxError),
     #[error(transparent)]
@@ -310,6 +317,7 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Imported, FormatError> {
         Format::Native => Ok(native::import(bytes)?),
         Format::Docx => Ok(kernova_docx::import(bytes)?),
         Format::Doc => legacy_word::import(bytes),
+        Format::Text => Err(io::Error::other("原文请使用文本编辑器读写").into()),
         Format::Markdown => Ok(import_markdown(bytes, None)),
     }
 }
@@ -320,6 +328,7 @@ pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
         Format::Native => Ok(native::export(doc)?),
         Format::Docx => Ok(kernova_docx::export(doc)?),
         Format::Doc => legacy_word::export(doc),
+        Format::Text => Err(io::Error::other("原文请使用文本编辑器读写").into()),
         Format::Markdown => Ok(markdown(doc).into_bytes()),
     }
 }
@@ -369,6 +378,16 @@ pub struct OpenedDocument {
 pub fn open_for_editing(path: &Path) -> Result<OpenedDocument, FormatError> {
     check_document_size(path)?;
     let (stamp, bytes) = FileStamp::read(path)?;
+    open_snapshot_for_editing(path, stamp, bytes)
+}
+
+/// Finish an editing open from the exact snapshot used for text detection.
+/// Callers use `FileStamp::read` so content and stamp belong to the same read.
+pub fn open_snapshot_for_editing(
+    path: &Path,
+    stamp: FileStamp,
+    bytes: Vec<u8>,
+) -> Result<OpenedDocument, FormatError> {
     let (format, imported, original) = open_impl(path, bytes, true)?;
     let source = original
         .as_deref()
@@ -451,7 +470,21 @@ fn open_impl(
 
 /// Save source verbatim through the same atomic replacement as other files.
 pub fn save_markdown_source(path: &Path, source: &str) -> Result<Saved, FormatError> {
-    save_with(path, || Ok(source.as_bytes()))?;
+    save_source_bytes(path, source.as_bytes())
+}
+
+pub fn save_source_bytes(path: &Path, bytes: &[u8]) -> Result<Saved, FormatError> {
+    save_source_bytes_checked(path, bytes, None)
+}
+
+/// Recheck the source after encoding and syncing the new file. The earlier
+/// history check alone cannot detect changes made during these slower steps.
+pub fn save_source_bytes_checked(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&FileStamp>,
+) -> Result<Saved, FormatError> {
+    save_as(path, false, expected, || Ok(bytes))?;
     Ok(Saved::default())
 }
 
@@ -496,6 +529,7 @@ fn format_label(format: Format) -> &'static str {
         Format::Native => "Kernova 文档",
         Format::Docx => "Word 文档",
         Format::Doc => "Word 97–2003 文档",
+        Format::Text => "纯文本",
         Format::Markdown => "Markdown",
     }
 }
@@ -509,8 +543,18 @@ fn format_label(format: Format) -> &'static str {
 /// A Word file says of itself what kind it is, and Word opens it only if
 /// its name says the same, so the kind is that of the name.
 pub fn save(path: &Path, format: Format, doc: &Document) -> Result<Saved, FormatError> {
+    save_checked(path, format, doc, None)
+}
+
+/// Recheck the exact version the editor loaded after rendering the output.
+pub fn save_checked(
+    path: &Path,
+    format: Format,
+    doc: &Document,
+    expected: Option<&FileStamp>,
+) -> Result<Saved, FormatError> {
     let mut saved = Saved::default();
-    save_as(path, format == Format::Doc, || {
+    save_as(path, format == Format::Doc, expected, || {
         if format != Format::Docx {
             return export(format, doc);
         }
@@ -564,12 +608,13 @@ pub(crate) fn save_with<B: AsRef<[u8]>>(
     path: &Path,
     export: impl FnOnce() -> Result<B, FormatError>,
 ) -> Result<(), FormatError> {
-    save_as(path, false, export)
+    save_as(path, false, None, export)
 }
 
 fn save_as<B: AsRef<[u8]>>(
     path: &Path,
     binary_word: bool,
+    expected: Option<&FileStamp>,
     export: impl FnOnce() -> Result<B, FormatError>,
 ) -> Result<(), FormatError> {
     let target = save_target(path);
@@ -583,7 +628,7 @@ fn save_as<B: AsRef<[u8]>>(
         return Err(FormatError::ReadOnly(path.to_owned()));
     }
     let bytes = export()?;
-    write_atomically(&target, bytes.as_ref())?;
+    write_atomically(&target, bytes.as_ref(), expected)?;
     Ok(())
 }
 
@@ -690,15 +735,16 @@ pub fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_atomically(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&FileStamp>,
+) -> Result<(), FormatError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     /// Tells apart the temporary files of saves running at once.
     static SAVES: AtomicU64 = AtomicU64::new(0);
     if path.file_name().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "路径中没有文件名",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "路径中没有文件名").into());
     }
     let dir = path
         .parent()
@@ -713,15 +759,26 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ));
     #[cfg(unix)]
     let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
     let written = (|| {
-        let mut file = fs::File::create(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
         #[cfg(unix)]
         if let Some(permissions) = permissions {
             fs::set_permissions(&temp, permissions)?;
         }
-        fs::rename(&temp, path)
+        if let Some(stamp) = expected
+            && (!path.try_exists()? || stamp.is_outdated(path))
+        {
+            return Err(FormatError::Changed);
+        }
+        fs::rename(&temp, path)?;
+        Ok(())
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temp);
@@ -733,6 +790,58 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use kernova_document::{Moment, Origin, Paragraph, Position, Range, Stamp, Tx};
+
+    #[test]
+    fn checked_source_write_keeps_a_changed_original() {
+        let dir = std::env::temp_dir().join(format!("kernova-recheck-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("配置.json");
+        fs::write(&path, b"1").unwrap();
+        let stamp = FileStamp::of(&path).unwrap();
+        fs::write(&path, b"2").unwrap();
+        assert!(save_source_bytes_checked(&path, b"3", Some(&stamp)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"2");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let latest = FileStamp::of(&path).unwrap();
+        save_source_bytes_checked(&path, b"3", Some(&latest)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"3");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn office_writes_recheck_deleted_and_replaced_destinations() {
+        let dir = std::env::temp_dir().join(format!("kernova-commit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for ext in ["docx", "kns", "knp"] {
+            let p = dir.join(format!("file.{ext}"));
+            fs::write(&p, b"initial").unwrap();
+            let stamp = FileStamp::of(&p).unwrap();
+            let save = || match ext {
+                "docx" => save_checked(&p, Format::Docx, &Document::new(), Some(&stamp)).map(drop),
+                "kns" => workbook::save_checked(
+                    &p,
+                    workbook::WorkbookFormat::Native,
+                    &kernova_sheet::Workbook::new(),
+                    Some(&stamp),
+                )
+                .map(drop),
+                _ => presentation::save_checked(
+                    &p,
+                    presentation::PresentationFormat::Native,
+                    &kernova_slides::Presentation::new(),
+                    Some(&stamp),
+                )
+                .map(drop),
+            };
+            fs::write(&p, b"external revision").unwrap();
+            assert!(matches!(save(), Err(FormatError::Changed)));
+            assert_eq!(fs::read(&p).unwrap(), b"external revision");
+            fs::remove_file(&p).unwrap();
+            assert!(matches!(save(), Err(FormatError::Changed)));
+            assert!(!p.exists());
+        }
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn extensions() {

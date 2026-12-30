@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 actions!(
     markdown,
     [
+        Library,
         Strong,
         Emphasis,
         Hyperlink,
@@ -28,6 +29,10 @@ actions!(
         ShowSource,
         ShowSplit,
         ShowPreview,
+        ShowWriter,
+        EditSourceHere,
+        ForwardTab,
+        BackwardTab,
         Search,
         UndoPreview,
         RedoPreview,
@@ -44,8 +49,11 @@ pub(super) fn bind_keys(cx: &mut App) {
         }
     };
     let here = Some("MarkdownView");
-    let reading = Some("MarkdownReading");
+    let reading = Some("MarkdownReading || MarkdownWriting");
     cx.bind_keys([
+        KeyBinding::new("tab", ForwardTab, Some("MarkdownWriting")),
+        KeyBinding::new("shift-tab", BackwardTab, Some("MarkdownWriting")),
+        KeyBinding::new(key("cmd-shift-f", "ctrl-shift-f"), Library, here),
         KeyBinding::new(key("cmd-b", "ctrl-b"), Strong, here),
         KeyBinding::new(key("cmd-i", "ctrl-i"), Emphasis, here),
         KeyBinding::new(key("cmd-k", "ctrl-k"), Hyperlink, here),
@@ -54,6 +62,8 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-1", "ctrl-1"), ShowSource, here),
         KeyBinding::new(key("cmd-2", "ctrl-2"), ShowSplit, here),
         KeyBinding::new(key("cmd-3", "ctrl-3"), ShowPreview, here),
+        KeyBinding::new(key("cmd-4", "ctrl-4"), ShowWriter, here),
+        KeyBinding::new(key("cmd-shift-e", "ctrl-shift-e"), EditSourceHere, here),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Search, here),
         KeyBinding::new(key("cmd-alt-f", "ctrl-h"), Replace, here),
         KeyBinding::new(key("cmd-z", "ctrl-z"), UndoPreview, reading),
@@ -61,8 +71,7 @@ pub(super) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-static EXTENSIONS: LazyLock<MarkdownExtensions> =
-    LazyLock::new(|| MarkdownExtensions::default().raw_html(false));
+static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(visual::extensions);
 
 const TOOLS: &[(&str, IconName, &str, Mark)] = &[
     ("md-bold", IconName::Bold, "粗体", Mark::Bold),
@@ -122,18 +131,25 @@ impl Workspace {
         let width = w.viewport_size().width;
         let rem = w.rem_size();
         let split = self.split_fits(w, cx);
-        let short = width < rem * 37.;
+        let short = width < rem * 42.;
         let fixed = if short {
-            19.
-        } else if split {
-            26.
-        } else {
             22.
+        } else if split {
+            31.
+        } else {
+            27.
         };
         let slots = (((width / rem) - fixed) / 2.1).clamp(0., TOOLS.len() as f32) as usize;
         let weak = cx.weak_entity();
         let headings = weak.clone();
         let wrap = md.wrap;
+        let e = md.input.read(cx);
+        let in_table = e
+            .text()
+            .slice_line(e.cursor_position().line as usize)
+            .chars()
+            .take(4096)
+            .any(|c| c == '|');
         let border = cx.theme().border;
         let mut bar = h_flex()
             .h(rems(2.9))
@@ -157,6 +173,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if let Some(md) = &mut this.markdown {
                             md.outline = Some(!outline);
+                            crate::state::update(cx, |s| s.markdown_outline = md.outline);
                             md.focus(w, cx);
                             cx.notify();
                         }
@@ -199,6 +216,30 @@ impl Workspace {
                     if slots < TOOLS.len() {
                         menu = menu.separator();
                     }
+                    menu = menu
+                        .item(command("插入或替换图片…", &weak, |this, w, cx| {
+                            this.choose_picture(&super::super::InsertPicture, w, cx)
+                        }))
+                        .item(command(
+                            "编辑此处源码  Ctrl+Shift+E",
+                            &weak,
+                            |this, w, cx| this.fragment(None, w, cx),
+                        ))
+                        .item(command(
+                            "编辑图片说明与路径",
+                            &weak,
+                            |this, w, cx| this.link_form(true, w, cx),
+                        ));
+                    if in_table {
+                        for &(op, label) in table::COMMANDS {
+                            menu = menu.item(command(label, &weak, move |this, w, cx| {
+                                if let Some(md) = &this.markdown {
+                                    md.table_op(op, w, cx);
+                                }
+                            }));
+                        }
+                        menu = menu.separator();
+                    }
                     menu = menu.item(
                         command("自动换行", &weak, |this, w, cx| {
                             if let Some(md) = &mut this.markdown {
@@ -211,7 +252,25 @@ impl Workspace {
                         .checked(wrap),
                     );
                 }
-                menu.item(command("查找和替换", &weak, |this, w, cx| {
+                menu.item(command("回到光标", &weak, |this, w, cx| {
+                    if let Some(md) = &mut this.markdown {
+                        md.paused = false;
+                        md.focus(w, cx);
+                        let e = md.input.read(cx);
+                        let (selection, reversed, cursor) =
+                            (e.selected_range(), e.is_selection_reversed(), e.cursor());
+                        md.input.update(cx, |e, cx| {
+                            e.set_selected_range_with_direction(selection, reversed, cx)
+                        });
+                        md.reveal(cursor, cx);
+                    }
+                }))
+                .item(command("复制为 Markdown", &weak, |this, _, cx| {
+                    if let Some(md) = &this.markdown {
+                        md.copy_selected(true, cx);
+                    }
+                }))
+                .item(command("查找和替换源码", &weak, |this, w, cx| {
                     this.search_source(true, w, cx)
                 }))
                 .separator()
@@ -220,6 +279,44 @@ impl Workspace {
                     &weak,
                     |this, _, cx| this.document_copy(cx),
                 ))
+                .item(command(
+                    "笔记库、查找与替换…",
+                    &weak,
+                    |s, w, cx| s.choose_project(w, cx),
+                ))
+                .item(command("文件属性与围栏诊断", &weak, |s, w, cx| {
+                    s.note_regions(w, cx)
+                }))
+                .item(command(
+                    "专注写作（按 Esc 退出）",
+                    &weak,
+                    |s, w, cx| {
+                        s.change_mode(Mode::Write, w, cx);
+                        if let Some(md) = &mut s.markdown {
+                            md.focus_mode = true;
+                            cx.notify()
+                        }
+                    },
+                ))
+                .item(command("插入目录", &weak, |s, w, cx| {
+                    s.insert_note_toc(w, cx)
+                }))
+                .item(command("导出演示文稿副本…", &weak, |s, w, cx| {
+                    s.export_deck(w, cx)
+                }))
+                .item(command("导出 DOCX 副本…", &weak, |s, w, cx| {
+                    s.project_markdown(cx);
+                    let doc = s.editor.read(cx).document().clone();
+                    s.export_copy(
+                        "文档副本.docx",
+                        move |path| {
+                            kernova_format::save(path, kernova_format::Format::Docx, &doc)?;
+                            Ok(())
+                        },
+                        w,
+                        cx,
+                    )
+                }))
                 .item(command("导出 PDF…", &weak, |this, w, cx| {
                     this.export_pdf(&super::super::ExportPdf, w, cx)
                 }))
@@ -242,6 +339,12 @@ impl Workspace {
                 "并排编辑与预览 (Ctrl+2)",
             ),
             (Mode::Preview, "预览", IconName::Eye, "只显示预览 (Ctrl+3)"),
+            (
+                Mode::Write,
+                "写作",
+                IconName::PenLine,
+                "直接编辑排版后的正文 (Ctrl+4)",
+            ),
         ] {
             if value == Mode::Split && !split {
                 continue;
@@ -277,7 +380,12 @@ impl Workspace {
         .detach_and_log_err(cx);
     }
 
-    fn jump_to(&mut self, offset: usize, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn jump_to(
+        &mut self,
+        offset: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(md) = &mut self.markdown else {
             return;
         };
@@ -286,15 +394,23 @@ impl Workspace {
         }
         md.input
             .update(cx, |e, cx| e.set_selected_range(offset..offset, cx));
+        if md.writing(w) {
+            md.ensure_body(cx);
+        }
         md.focus(w, cx);
         md.reveal(offset, cx);
-        if w.viewport_size().width < px(740.) {
+        if w.viewport_size().width < px(1000.) {
             md.outline = Some(false);
         }
         cx.notify();
     }
 
-    pub(super) fn markdown_link(&mut self, url: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn markdown_link(
+        &mut self,
+        url: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(hash) = url.strip_prefix('#') {
             let target = kernova_format::percent_decode(hash).to_lowercase();
             if let Some(offset) = self
@@ -457,11 +573,12 @@ impl Workspace {
             .child(div().flex_1().min_h_0().w_full().child(rows))
     }
 
-    fn markdown_preview(&self, md: &Markdown, cx: &mut Context<Self>) -> Div {
+    fn markdown_preview(&self, md: &Markdown, editable: bool, cx: &mut Context<Self>) -> Div {
         let images = md.images.clone();
         let tasks = cx.weak_entity();
         let links = tasks.clone();
-        let revision = md.indexed;
+        let code = tasks.clone();
+        let location = md.location();
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
         let style = TextViewStyle::default()
@@ -494,19 +611,89 @@ impl Workspace {
             })
             .on_task_toggle(move |ev, w, cx| {
                 let _ = tasks.update(cx, |this, cx| {
-                    this.toggle_task(revision, ev.marker_range(), ev.checked(), w, cx)
+                    this.toggle_task(location, ev.marker_range(), ev.checked(), w, cx)
                 });
             })
             .on_link_click(move |url, _, w, cx| {
-                let _ = links.update(cx, |this, cx| this.markdown_link(url, w, cx));
+                if !editable || w.modifiers().control || w.modifiers().platform {
+                    let _ = links.update(cx, |this, cx| {
+                        if this
+                            .markdown
+                            .as_ref()
+                            .is_some_and(|md| md.accepts(location))
+                        {
+                            this.markdown_link(url, w, cx);
+                        }
+                    });
+                }
             })
-            .code_block_actions(|block, _, cx| {
+            .code_block_actions(move |block, _, cx| {
+                let code = code.clone();
+                let span = block.span.as_ref().map(|s| s.start..s.end);
                 h_flex()
                     .gap_2()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .when_some(block.lang(), |d, l| {
-                        d.child(div().max_w(rems(9.)).truncate().child(l))
+                    .when(!editable || span.is_none(), |d| {
+                        d.when_some(block.lang(), |d, l| {
+                            d.child(div().max_w(rems(9.)).truncate().child(l))
+                        })
+                    })
+                    .when_some(span.filter(|_| editable), |d, at| {
+                        d.child(
+                            Button::new("md-fence")
+                                .compact()
+                                .ghost()
+                                .label(block.lang().unwrap_or_else(|| "代码".into()))
+                                .tooltip("选择语言或编辑代码块")
+                                .dropdown_menu(move |mut menu, _, _| {
+                                    let range = at.clone();
+                                    menu = menu
+                                        .item(command(
+                                            "编辑代码块源码",
+                                            &code,
+                                            move |this, w, cx| {
+                                                this.fenced_action(
+                                                    location,
+                                                    range.clone(),
+                                                    None,
+                                                    w,
+                                                    cx,
+                                                )
+                                            },
+                                        ))
+                                        .separator();
+                                    for lang in [
+                                        "text",
+                                        "rust",
+                                        "python",
+                                        "javascript",
+                                        "typescript",
+                                        "java",
+                                        "cpp",
+                                        "go",
+                                        "bash",
+                                        "sql",
+                                        "json",
+                                        "yaml",
+                                        "html",
+                                        "css",
+                                    ] {
+                                        let range = at.clone();
+                                        menu =
+                                            menu.item(command(lang, &code, move |this, w, cx| {
+                                                this.fenced_action(
+                                                    location,
+                                                    range.clone(),
+                                                    Some(lang),
+                                                    w,
+                                                    cx,
+                                                )
+                                            }));
+                                    }
+                                    menu.max_h(rems(18.)).scrollable(true)
+                                }),
+                        )
                     })
                     .child(
                         CopyButton::new("copy-code", block.code())
@@ -518,7 +705,7 @@ impl Workspace {
             .inline_code_style(StyleRefinement::default().py_0())
             .style(style)
             .scrollable(true)
-            .selectable(true)
+            .selectable(!editable)
             .size_full();
         h_flex()
             .h_full()
@@ -528,12 +715,25 @@ impl Workspace {
             .overflow_hidden()
             .child(
                 div()
+                    .relative()
                     .id("markdown-preview-pane")
-                    .key_context("MarkdownReading")
+                    .key_context(if editable {
+                        "MarkdownWriting"
+                    } else {
+                        "MarkdownReading"
+                    })
                     .test_support()
                     .track_focus(&md.preview_focus)
                     .size_full()
                     .max_w(rems(54.))
+                    .when(editable, |d| {
+                        d.cursor_text()
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::writer_down))
+                            .on_mouse_move(cx.listener(Self::writer_move))
+                            .on_mouse_up(MouseButton::Left, cx.listener(Self::writer_up))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::writer_up))
+                            .on_key_down(cx.listener(Self::writer_key))
+                    })
                     .px_5()
                     .py_4()
                     .when(md.input.read(cx).text().len() == 0, |d| {
@@ -541,11 +741,68 @@ impl Workspace {
                             div()
                                 .text_color(cx.theme().muted_foreground)
                                 .text_sm()
-                                .child("在源码中输入内容，预览会实时更新。"),
+                                .child(if editable {
+                                    "用 # 加空格写标题，或直接输入正文"
+                                } else {
+                                    "文档暂无内容"
+                                }),
                         )
                     })
-                    .when(md.input.read(cx).text().len() > 0, |d| d.child(view)),
+                    .when(md.input.read(cx).text().len() > 0, |d| d.child(view))
+                    .child(self.writer_canvas(editable, cx))
+                    .when(editable, |d| d.children(self.floating_tools(md, cx))),
             )
+    }
+
+    fn floating_tools(&self, md: &Markdown, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !md.writer.active || md.panel.is_some() || md.input.read(cx).selected_range().is_empty()
+        {
+            return None;
+        }
+        let bounds = md.writer.bounds.get();
+        let caret = md
+            .caret(md.input.read(cx).cursor(), cx)
+            .filter(|b| bounds.contains(&b.origin))?;
+        // Keep the controls clear of the active line and the selected text.
+        let left = (caret.left() - bounds.left() + px(30.))
+            .clamp(px(4.), (bounds.size.width - px(170.)).max(px(4.)));
+        let top = if caret.top() - bounds.top() > px(45.) {
+            caret.top() - bounds.top() - px(41.)
+        } else {
+            caret.bottom() - bounds.top() + px(6.)
+        };
+        let actions = [
+            ("float-bold", Mark::Bold, IconName::Bold, "粗体"),
+            ("float-italic", Mark::Italic, IconName::Italic, "斜体"),
+            (
+                "float-strike",
+                Mark::Strike,
+                IconName::Strikethrough,
+                "删除线",
+            ),
+            ("float-code", Mark::Inline, IconName::Code, "行内代码"),
+            ("float-link", Mark::Link, IconName::Link, "编辑链接"),
+        ];
+        Some(
+            h_flex()
+                .id("md-floating")
+                .absolute()
+                .occlude()
+                .left(left)
+                .top(top)
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded_lg()
+                .shadow_md()
+                .p_1()
+                .gap_1()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(actions.into_iter().map(|(id, mark, icon, label)| {
+                    tool(id, icon, label)
+                        .on_click(cx.listener(move |this, _, w, cx| this.mark(mark, w, cx)))
+                })),
+        )
     }
 
     fn markdown_status(&self, md: &Markdown, mode: Mode, w: &Window, cx: &App) -> Div {
@@ -581,6 +838,16 @@ impl Workspace {
             })
     }
 
+    fn end_split_drag(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(md) = &mut self.markdown
+            && md.dragging
+        {
+            md.dragging = false;
+            crate::state::update(cx, |s| s.markdown_split = Some(md.ratio));
+            cx.notify();
+        }
+    }
+
     fn split_fits(&self, w: &Window, cx: &App) -> bool {
         let width = w.viewport_size().width;
         width >= px(800.)
@@ -603,37 +870,69 @@ impl Workspace {
                 }
             });
         }
-        let md = self.markdown.as_ref().unwrap();
-        let mode = if md.requested == Mode::Split && !self.split_fits(w, cx) {
-            Mode::Source
-        } else {
-            md.mode(w)
-        };
+        let compact = !self.split_fits(w, cx);
         let side = self.desk.read(cx).comparing(cx) && w.viewport_size().width >= px(820.);
         let width = w.viewport_size().width / if side { 2. } else { 1. };
-        let outline = md
-            .outline
-            .unwrap_or(width >= px(1190.) && !md.index.headings.is_empty());
-        let split = mode == Mode::Split && (!outline || width >= px(1000.));
-        let mode = if mode == Mode::Split && !split {
-            Mode::Source
+        let md = self.markdown.as_mut().unwrap();
+        md.compact = compact;
+        let mode = md.mode(w);
+        md.submit(mode, w, cx);
+        let md = self.markdown.as_ref().unwrap();
+        let outline = !md.focus_mode
+            && md
+                .outline
+                .unwrap_or(width >= px(1190.) && !md.index.headings.is_empty());
+        let split = mode == Mode::Split;
+        let drawer = outline && width < px(if split { 1000. } else { 740. });
+        let margin = if outline && !drawer {
+            w.rem_size() * 12.5
         } else {
-            mode
+            px(0.)
         };
+        let available = (width - margin - px(5.)).max(px(1.));
+        let left = (available * (f32::from(md.ratio) / 1000.)).clamp(
+            px(320.).min(available / 2.),
+            (available - px(320.)).max(available / 2.),
+        );
+        let trace = cx.weak_entity();
+        let input_id = md.input.entity_id();
         let content = h_flex()
+            .relative()
             .size_full()
             .min_h_0()
             .items_stretch()
-            .when(outline, |d| d.child(self.outline(md, cx)))
-            .when(mode != Mode::Preview, |d| {
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                if let Some(md) = &mut this.markdown
+                    && md.dragging
+                {
+                    md.ratio =
+                        (((ev.position.x - margin) / available) * 1000.).clamp(200., 800.) as u16;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_split_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_split_drag))
+            .when(outline && !drawer, |d| d.child(self.outline(md, cx)))
+            .when(matches!(mode, Mode::Source | Mode::Split), |d| {
                 d.child(
                     div()
                         .id("markdown-source-pane")
                         .test_support()
                         .min_w_0()
-                        .flex_1()
+                        .when(split, |d| d.w(left).flex_none())
+                        .when(!split, |d| d.flex_1())
                         .h_full()
                         .overflow_hidden()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(md) = &mut this.markdown {
+                                    md.writer.deactivate();
+                                    md.paused = false;
+                                    cx.notify();
+                                }
+                            }),
+                        )
                         .pt_2()
                         .child(
                             SourceEditor::new(&md.input)
@@ -642,14 +941,91 @@ impl Workspace {
                                 .bordered(false)
                                 .size_full()
                                 .text_size(rems(0.95)),
+                        )
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |_, _, _, cx| {
+                                    if let Some(entity) = trace.upgrade()
+                                        && let Some(md) = &entity.read(cx).markdown
+                                        && md.input.entity_id() == input_id
+                                    {
+                                        md.frame.source_paint(md.revision);
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .size_0(),
+                        ),
+                )
+            })
+            // GPUI dispatches history to the previously painted focus node.
+            // Keep the single buffer mounted with a one-row viewport so
+            // Ctrl+Z/Y work in writing mode without switching focus.
+            .when(mode == Mode::Write, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .w(px(1.))
+                        .h(px(1.))
+                        .overflow_hidden()
+                        .opacity(0.)
+                        .child(
+                            div()
+                                .w(rems(42.))
+                                .h_8()
+                                .child(SourceEditor::new(&md.input).size_full()),
                         ),
                 )
             })
             .when(split, |d| {
-                d.child(div().h_full().w_px().bg(cx.theme().border))
+                d.child(
+                    div()
+                        .id("md-divider")
+                        .test_support()
+                        .cursor_col_resize()
+                        .h_full()
+                        .w(px(5.))
+                        .flex_none()
+                        .px(px(2.))
+                        .child(div().h_full().w_px().bg(cx.theme().border))
+                        .hover(|d| d.bg(cx.theme().primary.opacity(0.15)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(md) = &mut this.markdown {
+                                    md.dragging = true;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                )
+            })
+            .when_some(md.frame.primer(), |d, view| {
+                d.child(
+                    div()
+                        .absolute()
+                        .size(px(1.))
+                        .overflow_hidden()
+                        .opacity(0.)
+                        .child(TextView::new(view).markdown_extensions(EXTENSIONS.clone())),
+                )
             })
             .when(mode != Mode::Source, |d| {
-                d.child(self.markdown_preview(md, cx))
+                d.child(self.markdown_preview(md, mode != Mode::Preview, cx))
+            })
+            .when(drawer, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h_full()
+                        .occlude()
+                        .bg(cx.theme().background)
+                        .shadow_md()
+                        .child(self.outline(md, cx)),
+                )
             });
         let body = self.desk.read(cx).beside(content.into_any_element(), w, cx);
         v_flex()
@@ -660,6 +1036,32 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .capture_action(cx.listener(Self::enter))
+            .capture_action(cx.listener(|this, _: &input::Indent, w, cx| {
+                if let Some(md) = &this.markdown
+                    && md.input.focus_handle(cx).is_focused(w)
+                    && md.table_op(table::Op::Next, w, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::Outdent, w, cx| {
+                if let Some(md) = &this.markdown
+                    && md.input.focus_handle(cx).is_focused(w)
+                    && md.table_op(table::Op::Previous, w, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::Paste, w, cx| {
+                if this
+                    .markdown
+                    .as_ref()
+                    .is_some_and(|md| md.input.focus_handle(cx).is_focused(w))
+                    && this.paste_picture(w, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &UndoPreview, w, cx| this.markdown_history(true, w, cx)),
             )
@@ -680,9 +1082,37 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowPreview, w, cx| this.change_mode(Mode::Preview, w, cx)),
             )
-            .on_action(cx.listener(|this, _: &Search, w, cx| this.search_source(false, w, cx)))
-            .on_action(cx.listener(|this, _: &Replace, w, cx| this.search_source(true, w, cx)))
-            .child(self.toolbar(md, mode, outline, w, cx))
+            .on_action(
+                cx.listener(|this, _: &ShowWriter, w, cx| this.change_mode(Mode::Write, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ForwardTab, w, cx| this.writer_tab(false, w, cx)))
+            .on_action(cx.listener(|this, _: &BackwardTab, w, cx| this.writer_tab(true, w, cx)))
+            .on_action(cx.listener(|this, _: &EditSourceHere, w, cx| this.fragment(None, w, cx)))
+            .on_action(cx.listener(|this, _: &Library, w, cx| this.choose_project(w, cx)))
+            .on_action(cx.listener(|this, _: &Search, w, cx| this.find_text(false, w, cx)))
+            .on_action(cx.listener(|this, _: &Replace, w, cx| this.find_text(true, w, cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.key == "escape"
+                    && let Some(md) = &mut this.markdown
+                    && md.focus_mode
+                {
+                    md.focus_mode = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if ev.keystroke.key == "escape"
+                    && this.markdown.as_ref().is_some_and(|md| md.panel.is_some())
+                {
+                    this.dismiss_panel(w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .when(!md.focus_mode, |d| {
+                d.child(self.toolbar(md, mode, outline, w, cx))
+            })
+            .children(self.project_bar(cx))
+            .when_some(md.panel.as_ref(), |d, p| d.child(self.panel_bar(p, cx)))
             .child(
                 div()
                     .flex_1()

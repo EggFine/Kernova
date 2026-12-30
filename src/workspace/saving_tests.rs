@@ -159,3 +159,145 @@ async fn changes_another_program_made_are_not_saved_over_unasked(cx: &mut TestAp
     assert_eq!(again.document.plain_text(), "一二三");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui_kit::test]
+async fn recovered_copy_never_overwrites_a_changed_source(cx: &mut TestAppContext) {
+    use crate::recovery::{CopyKind, abandoned_copy};
+    let dir = folder("restore-external", cx);
+    for kind in [CopyKind::Document, CopyKind::Markdown] {
+        let path = dir.join(if kind == CopyKind::Markdown {
+            "doc.md"
+        } else {
+            "doc.docx"
+        });
+        let orphan = abandoned_copy(&path, kind);
+        if kind == CopyKind::Document {
+            let mut b = Document::builder();
+            b.push(kernova_document::Paragraph::with_text("external"));
+            kernova_format::save(&path, Format::Docx, &b.build()).unwrap();
+        } else {
+            std::fs::write(&path, "# external\n").unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let (window, view) = open(1100., cx).await;
+        cx.update_window(window, |_, w, cx| {
+            view.update(cx, |s, cx| s.recover_one(orphan, w, cx))
+        })
+        .unwrap();
+        settle(window, cx);
+        press(window, "ctrl-s", cx);
+        cx.simulate_new_path_selection(|_| None);
+        settle(window, cx);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // Choosing the source path in Save As still requires consent.
+        press(window, "ctrl-s", cx);
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        settle(window, cx);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        press(window, "escape", cx);
+        assert!(cx.read(|cx| view.read(cx).modified(cx)));
+        press(window, "ctrl-s", cx);
+        let recovered = path.with_file_name(format!(
+            "copy.{}",
+            path.extension().unwrap().to_str().unwrap()
+        ));
+        cx.simulate_new_path_selection(|_| Some(recovered.clone()));
+        settle(window, cx);
+        assert!(recovered.is_file());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[gpui_kit::test]
+async fn completed_output_names_require_overwrite_consent(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, v) = open(1100., cx).await;
+    write_text(w, "new document", cx);
+    let dest = dir.path().join("budget.v2.knd");
+    let noext = dir.path().join("budget.v2");
+    std::fs::write(&dest, b"existing-data").unwrap();
+    let existing = dir.path().join("budget.knd");
+    std::fs::write(&existing, b"existing-data").unwrap();
+    press(w, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(noext.clone()));
+    settle(w, cx);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"existing-data");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"existing-data");
+    assert!(!noext.exists());
+    press(w, "escape", cx);
+    let pdf = dir.path().join("other.pdf");
+    std::fs::write(&pdf, b"existing-pdf").unwrap();
+    cx.update_window(w, |_, win, cx| {
+        v.update(cx, |s, cx| s.export_pdf_with(Default::default(), win, cx))
+    })
+    .unwrap();
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("other")));
+    settle(w, cx);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"existing-pdf");
+    press(w, "escape", cx);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"existing-pdf");
+}
+
+#[gpui_kit::test]
+async fn private_markdown_exports_the_current_revision(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, v) = open(1100., cx).await;
+    let src = dir.path().join("secret-notes.md");
+    std::fs::write(&src, "# OLD_TITLE\n").unwrap();
+    load(w, &v, &src, cx);
+    cx.update_window(w, |_, win, cx| {
+        v.update(cx, |this, cx| {
+            let md = this.markdown.as_ref().unwrap();
+            let end = md.input.read(cx).text().len();
+            md.input.update(cx, |e, cx| {
+                e.replace_ranges([(0..end, "# NEW_TITLE\n".to_owned())], win, cx)
+            });
+        })
+    })
+    .unwrap();
+    settle(w, cx);
+    press(w, "f12", cx);
+    let copy = dir.path().join("out.knd");
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    settle(w, cx);
+    let saved = kernova_format::open(&copy).unwrap().1.document.plain_text();
+    let (current, private) = cx.read(|cx| {
+        let view = v.read(cx);
+        (
+            view.markdown
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .value()
+                .to_string(),
+            view.private_text(),
+        )
+    });
+    assert!(private && current.contains("NEW_TITLE"));
+    assert!(saved.contains("NEW_TITLE") && !saved.contains("OLD_TITLE"));
+    press(w, "f12", cx);
+    let docx = dir.path().join("current.docx");
+    cx.simulate_new_path_selection(|_| Some(docx.clone()));
+    settle(w, cx);
+    let text = kernova_format::open(&docx).unwrap().1.document.plain_text();
+    assert!(
+        text.contains("NEW_TITLE") && !text.contains("OLD_TITLE"),
+        "{text}"
+    );
+    let pdf = dir.path().join("result.pdf");
+    cx.update_window(w, |_, win, cx| {
+        v.update(cx, |s, cx| s.export_pdf_with(Default::default(), win, cx))
+    })
+    .unwrap();
+    cx.simulate_new_path_selection(|_| Some(pdf.clone()));
+    settle(w, cx);
+    let text = kernova_format::import_pdf(&std::fs::read(&pdf).unwrap())
+        .unwrap()
+        .document
+        .plain_text();
+    assert!(
+        text.contains("NEW_TITLE") && !text.contains("OLD_TITLE"),
+        "{text}"
+    );
+}

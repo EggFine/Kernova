@@ -15,6 +15,7 @@ mod extensions;
 mod file_window;
 mod frame_edit;
 mod looks;
+mod output;
 mod preflight;
 mod preview;
 mod recovery;
@@ -74,6 +75,7 @@ fn main() {
             slides::bind_keys(cx);
             start::bind_keys(cx);
             settings::init(cx);
+            output::cleanup_prints(cx);
             assistant::init(assistant::Keys::of_system(), cx);
             agents::init(cx);
             // Once a day, unless turned off in 设置 → 关于.
@@ -100,9 +102,11 @@ fn main() {
                 let newest = recovery::RecoveryDir::for_user()
                     .and_then(|dir| dir.orphans().first().map(|orphan| orphan.info().kind));
                 match newest {
-                    Some(recovery::CopyKind::Document | recovery::CopyKind::Markdown) => {
-                        workspace::open_window(cx).detach_and_log_err(cx)
-                    }
+                    Some(
+                        recovery::CopyKind::Document
+                        | recovery::CopyKind::Markdown
+                        | recovery::CopyKind::Text,
+                    ) => workspace::open_window(cx).detach_and_log_err(cx),
                     Some(recovery::CopyKind::Workbook) => {
                         workbook::open_window(cx).detach_and_log_err(cx)
                     }
@@ -144,6 +148,18 @@ fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
             eprintln!("{warning}");
         }
     };
+    if FileKind::from_path(path).is_none()
+        && kernova_text::raw_candidate(path)
+        && !bytes.starts_with(b"%PDF-")
+    {
+        let source = kernova_text::Original::read(&bytes, None);
+        if let Some(warning) = source.warning {
+            return Err(warning);
+        }
+        return Ok(Printable::Document(Box::new(output::literal_document(
+            &source.text,
+        ))));
+    }
     match FileKind::detect(path, &bytes) {
         Some(FileKind::Workbook) => {
             let (_, imported) =
@@ -307,6 +323,10 @@ fn export_pdf(mut paths: Vec<PathBuf>) -> ! {
         );
         std::process::exit(2);
     };
+    if let Err(reason) = output::validate_pdf(input, output) {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    }
     let printable = match open_printable(input) {
         Ok(printable) => printable,
         Err(error) => {

@@ -1,0 +1,16 @@
+# 本地开发环境
+services:
+  api:
+    image: kernova/example
+    environment:
+      PORT: "8080"  # 与桌面应用保持一致
+      CODE: "00123"
+    replicas: 2
+    health:
+      interval: 30
+      enabled: true
+  worker:
+    queues:
+      - events
+      - reports
+    retries: 3

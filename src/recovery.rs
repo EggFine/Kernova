@@ -32,12 +32,14 @@ pub enum CopyKind {
     #[default]
     Document,
     Markdown,
+    Text,
     Workbook,
     Presentation,
 }
 
 impl CopyKind {
-    const ALL: [CopyKind; 4] = [
+    const ALL: [CopyKind; 5] = [
+        CopyKind::Text,
         CopyKind::Markdown,
         CopyKind::Document,
         CopyKind::Workbook,
@@ -48,6 +50,7 @@ impl CopyKind {
         match self {
             CopyKind::Document => "knd",
             CopyKind::Markdown => "md",
+            CopyKind::Text => "txt",
             CopyKind::Workbook => "kns",
             CopyKind::Presentation => "knp",
         }
@@ -174,6 +177,17 @@ impl RecoverySession {
     }
 
     /// Keep the editable syntax, even for an untitled Markdown buffer.
+    pub fn save_text(&self, source: &str, info: &RecoveryInfo) -> io::Result<()> {
+        kernova_format::save_source_bytes(
+            &self.dir.path(&self.id, CopyKind::Text.extension()),
+            source.as_bytes(),
+        )
+        .map_err(io::Error::other)?;
+        self.note(&RecoveryInfo {
+            kind: CopyKind::Text,
+            ..info.clone()
+        })
+    }
     pub fn save_markdown(&self, source: &str, info: &RecoveryInfo) -> io::Result<()> {
         kernova_format::save_markdown_source(
             &self.dir.path(&self.id, CopyKind::Markdown.extension()),
@@ -276,6 +290,9 @@ impl Orphan {
         &self.info
     }
 
+    pub fn load_text(&self) -> io::Result<String> {
+        fs::read_to_string(self.dir.path(&self.id, CopyKind::Text.extension()))
+    }
     pub fn load_markdown(&self) -> io::Result<String> {
         fs::read_to_string(self.dir.path(&self.id, CopyKind::Markdown.extension()))
     }
@@ -386,7 +403,7 @@ pub fn question(orphans: &[Orphan]) -> (String, Vec<String>) {
     let mut detail = vec![format!("找到 {} 份没有保存的{noun}：", orphans.len())];
     detail.extend(orphans.iter().map(|orphan| {
         format!(
-            "· {}（{}自动保存）",
+            "{}（{}自动保存）",
             orphan.info.name,
             age(orphan.info.saved_at)
         )
@@ -399,7 +416,7 @@ pub fn question(orphans: &[Orphan]) -> (String, Vec<String>) {
 pub fn open_in_new_window(orphan: Orphan, cx: &mut gpui_kit::App) {
     use gpui_kit::*;
     match orphan.info.kind {
-        CopyKind::Markdown | CopyKind::Document => {
+        CopyKind::Markdown | CopyKind::Text | CopyKind::Document => {
             let opening = crate::workspace::open_window(cx);
             cx.spawn(async move |cx| {
                 let (handle, workspace) = opening.await?;
@@ -464,6 +481,34 @@ pub fn age(saved_at: u64) -> String {
         60..1440 => format!("{} 小时前", minutes / 60),
         _ => format!("{} 天前", minutes / 1440),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn abandoned_copy(path: &std::path::Path, kind: CopyKind) -> Orphan {
+    let dir = RecoveryDir::at(path.parent().unwrap().join("orphan"));
+    let saver = dir.start_session().unwrap();
+    let info = RecoveryInfo {
+        kind,
+        name: "repro".into(),
+        file: Some(path.to_owned()),
+        saved_at: now(),
+        dropped: vec![],
+    };
+    match kind {
+        CopyKind::Document => {
+            let mut b = Document::builder();
+            b.push(kernova_document::Paragraph::with_text("draft"));
+            saver.save(&b.build(), &info).unwrap()
+        }
+        CopyKind::Markdown => saver.save_markdown("# draft\n", &info).unwrap(),
+        CopyKind::Workbook => saver.save_workbook(&Workbook::new(), &info).unwrap(),
+        CopyKind::Presentation => saver
+            .save_presentation(&Presentation::new(), &info)
+            .unwrap(),
+        _ => panic!(),
+    }
+    saver.abandon();
+    dir.orphans().pop().unwrap()
 }
 
 #[cfg(test)]
@@ -533,6 +578,32 @@ mod tests {
         assert!(dir.orphans().is_empty());
     }
 
+    #[test]
+    fn text_copy_keeps_its_metadata_across_adoption() {
+        let dir = temp_dir("text-session");
+        let source = r#"{"language":"Json","encoding":"Be","text":"中文"}"#;
+        let session = dir.start_session().unwrap();
+        session
+            .save_text(
+                source,
+                &RecoveryInfo {
+                    name: "未命名.json".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session.abandon();
+        let copy = dir.orphans().pop().unwrap();
+        assert_eq!(copy.info().kind, CopyKind::Text);
+        assert_eq!(copy.load_text().unwrap(), source);
+        let session = dir.start_session().unwrap();
+        session.adopt(copy).unwrap();
+        session.abandon();
+        let copy = dir.orphans().pop().unwrap();
+        assert_eq!(copy.load_text().unwrap(), source);
+        copy.discard();
+        assert!(dir.orphans().is_empty());
+    }
     #[test]
     fn markdown_recovery_keeps_the_raw_buffer_even_when_untitled() {
         let dir = temp_dir("markdown");
@@ -621,7 +692,9 @@ mod tests {
                     let first = book.sheets()[0].id();
                     assert_eq!(book.display(first, "A1".parse().unwrap()), "苹果");
                 }
-                CopyKind::Markdown | CopyKind::Document => panic!("no document was copied"),
+                CopyKind::Markdown | CopyKind::Text | CopyKind::Document => {
+                    panic!("no document was copied")
+                }
             }
         }
         // Taken over, a presentation's copy keeps its own kind.

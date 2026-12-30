@@ -37,8 +37,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
             other
         }
     };
+    crate::shortcuts::register(cx, |cx| {
+        cx.bind_keys([crate::shortcuts::binding(0, StartNewDocument, CONTEXT, cx)]);
+    });
     cx.bind_keys([
-        crate::shortcuts::binding(0, StartNewDocument, CONTEXT, cx),
         KeyBinding::new(key("cmd-o", "ctrl-o"), StartOpenOther, Some(CONTEXT)),
         // As in Word, Escape on the start page is a blank document.
         KeyBinding::new("escape", StartBlankDocument, Some(CONTEXT)),
@@ -54,14 +56,16 @@ pub(crate) enum NewKind {
     Workbook,
     Presentation,
     Markdown,
+    Text,
 }
 
 impl NewKind {
-    pub(crate) const ALL: [NewKind; 4] = [
+    pub(crate) const ALL: [NewKind; 5] = [
         Self::Document,
         Self::Workbook,
         Self::Presentation,
         Self::Markdown,
+        Self::Text,
     ];
 
     fn id(self) -> &'static str {
@@ -70,6 +74,7 @@ impl NewKind {
             Self::Workbook => "new-workbook",
             Self::Presentation => "new-presentation",
             Self::Markdown => "new-markdown",
+            Self::Text => "new-text",
         }
     }
 
@@ -79,6 +84,7 @@ impl NewKind {
             Self::Workbook => "空白工作簿",
             Self::Presentation => "空白演示文稿",
             Self::Markdown => "Markdown",
+            Self::Text => "新建文本",
         }
     }
 
@@ -88,6 +94,7 @@ impl NewKind {
             Self::Workbook => IconName::FileSpreadsheet,
             Self::Presentation => IconName::Presentation,
             Self::Markdown => IconName::FileCode,
+            Self::Text => IconName::FileText,
         }
     }
 }
@@ -97,6 +104,7 @@ pub(crate) fn open_new(kind: NewKind, cx: &mut App) {
     match kind {
         NewKind::Document => crate::workspace::open_window(cx).detach_and_log_err(cx),
         NewKind::Markdown => crate::workspace::markdown::open_new(cx),
+        NewKind::Text => crate::workspace::text::open_new(cx),
         NewKind::Workbook => crate::workbook::open_window(cx).detach_and_log_err(cx),
         NewKind::Presentation => crate::slides::open_window(cx).detach_and_log_err(cx),
     }
@@ -136,6 +144,7 @@ pub(crate) fn pin_button<T: 'static>(
 /// workbook, presentation and Markdown file. `own` is the kind of the window they are in,
 /// which Ctrl+N makes; the others open in a window of their own.
 pub(crate) fn new_buttons(
+    cx: &App,
     own: Option<NewKind>,
     pick: impl Fn(NewKind, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
@@ -145,13 +154,16 @@ pub(crate) fn new_buttons(
         // narrower than the smallest start window.
         .when(own.is_some(), |row| row.flex_wrap())
         .gap_3()
-        .children(NewKind::ALL.map(|kind| new_tile(kind, own, pick.clone())))
+        .children(NewKind::ALL.map(|kind| new_tile(cx, kind, own, pick.clone())))
 }
 
 /// What a 新建 button's tooltip says.
-fn new_tip(kind: NewKind, own: Option<NewKind>) -> String {
+fn new_tip(cx: &App, kind: NewKind, own: Option<NewKind>) -> String {
     match own {
-        Some(own) if own == kind => format!("{} (Ctrl+N)", kind.label()),
+        Some(own) if own == kind => crate::shortcuts::tip(0, kind.label(), cx),
+        None if kind == NewKind::Document => {
+            crate::shortcuts::tip(0, &format!("新建{}", kind.label()), cx)
+        }
         Some(_) => format!("在新窗口中新建{}", kind.label()),
         None => format!("新建{}", kind.label()),
     }
@@ -159,11 +171,12 @@ fn new_tip(kind: NewKind, own: Option<NewKind>) -> String {
 
 /// One of 新建's buttons: its kind's icon over its name.
 fn new_tile(
+    cx: &App,
     kind: NewKind,
     own: Option<NewKind>,
     pick: impl Fn(NewKind, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let tooltip = new_tip(kind, own);
+    let tooltip = new_tip(cx, kind, own);
     {
         Button::new(kind.id())
             .outline()
@@ -701,7 +714,7 @@ impl Render for StartPage {
             theme.foreground,
         );
         let page = cx.entity().downgrade();
-        let new = new_buttons(None, {
+        let new = new_buttons(cx, None, {
             let page = page.clone();
             move |kind, window, cx| {
                 let _ = page.update(cx, |this, cx| this.pick(kind, window, cx));

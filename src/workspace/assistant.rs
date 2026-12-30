@@ -84,6 +84,9 @@ impl FileWindow for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PdfFile, String> {
+        if self.private_text() {
+            return Err("敏感文件不生成共享预览".into());
+        }
         self.project_markdown(cx);
         self.editor
             .update(cx, |editor, _| document_pdf(editor, marks, window))

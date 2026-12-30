@@ -492,6 +492,81 @@ fn series_step_from_the_first_cell_and_stop() {
 }
 
 #[test]
+fn a_copy_survives_undo_reused_ids_and_inserting_rows_on_its_source() {
+    use kernova_sheet::{Corner, ImageData, ImageFormat, Picture};
+    let mut wb = Workbook::new();
+    let src = wb.active();
+    let (dst, _) = wb
+        .edit(Origin::User, |tx| tx.add_sheet(None, None))
+        .unwrap();
+    let image = |byte| ImageData {
+        format: ImageFormat::Png,
+        bytes: vec![byte; 9].into(),
+        width: 1,
+        height: 1,
+        figure: None,
+        editing: None,
+    };
+    let (_, add) = wb
+        .edit(Origin::User, |tx| {
+            tx.set_input(src, at("A1"), "3")?;
+            tx.set_input(src, at("B1"), "=A1*2")?;
+            tx.set_style(
+                src,
+                range("A1"),
+                CellStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+            )?;
+            let id = tx.add_image(image(1))?;
+            let anchor = Anchor::Cell {
+                from: Corner::default(),
+                width: 30000,
+                height: 30000,
+            };
+            tx.add_object(
+                src,
+                Object::new(
+                    "image",
+                    anchor,
+                    ObjectKind::Picture(Box::new(Picture::from(id))),
+                ),
+            )
+        })
+        .unwrap();
+    let snapshot = wb.copy_cells(src, range("A1:B2")).unwrap();
+    let mut history = History::default();
+    history.record(add);
+    history.undo(&mut wb).unwrap();
+    wb.edit(Origin::User, |tx| {
+        tx.add_image(image(2))?;
+        tx.set_input(src, at("A1"), "42")?;
+        tx.set_style(
+            src,
+            range("A1"),
+            CellStyle {
+                italic: true,
+                ..Default::default()
+            },
+        )?;
+        tx.insert_rows(src, 0, 1)
+    })
+    .unwrap();
+    edit_and_check(&mut wb, |tx| {
+        tx.paste_cells(&snapshot, dst, range("D3"), PasteOptions::default())
+            .map(drop)
+    });
+    assert_eq!(wb.value(src, at("A2")), Value::Number(42.));
+    assert!(wb.cell_style(src, at("A2")).italic);
+    assert!(wb.cell_style(dst, at("D3")).bold);
+    assert_eq!(formula(&wb, dst, "E3"), "D3*2");
+    assert_eq!(wb.value(dst, at("E3")), Value::Number(6.));
+    let picture = wb.sheet(dst).unwrap().objects()[0].images()[0];
+    assert_eq!(wb.image(picture), Some(&image(1)));
+}
+
+#[test]
 fn paste_special_puts_down_what_is_asked() {
     let mut wb = Workbook::new();
     let sheet = wb.sheets()[0].id();

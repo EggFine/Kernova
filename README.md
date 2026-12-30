@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.webp">
-  <img src="docs/images/banner-light.webp" alt="Kernova · 文档、表格与演示文稿" width="100%">
+  <img src="docs/images/banner-light.webp" alt="Kernova 文档、表格、演示文稿与文本编辑" width="100%">
 </picture>
 
 <br>
@@ -16,7 +16,7 @@
 <br>
 <br>
 
-用 Rust 和 GPUI 构建的桌面办公套件。写文档、算表格、做演示，也可以让 AI 在选中的内容上帮忙。
+用 Rust 和 GPUI 构建的桌面办公套件。写文档、算表格、做演示，也能编辑 Markdown 笔记、代码和配置文件。
 
 **[下载](https://github.com/EggFine/Kernova/releases/latest)** &emsp; [功能](#功能) &emsp; [安装](#安装) &emsp; [AI 助手](#ai-助手) &emsp; [常见问题](#常见问题) &emsp; [反馈](https://github.com/EggFine/Kernova/issues)
 
@@ -40,15 +40,14 @@
   </picture>
 </p>
 
-## 0.3.5 新功能
+## 0.3.6 新功能
 
-[查看功能指南和操作示例](docs/office-next.md) · [下载 Windows 版](#安装)
+[文本编辑指南](docs/text-editor.md)　[Markdown 写作](docs/markdown.md)　[办公文件指南](docs/office-next.md)　[下载 Windows 版](#安装)
 
-- **文档**　编辑分栏报告、嵌套公式、形状和图表。把标题大纲转成演示文稿，完整段落保留在备注里。
-- **[Markdown](docs/markdown.md)**　在源码、分栏和预览之间切换。用标题大纲跳转，直接勾选任务，编辑后按原始语法保存。
-- **工作簿**　用表名和列名写公式，清洗数据，编辑透视表，给组合图添加次坐标轴和趋势线。
-- **演示**　用版式母版统一页面，按段落放映，插入流程图、连接线和本地音视频。
-- **工作区**　并排对照文件，跨文件查找并复制引用，预览打印结果，从版本历史另存旧版。使用 AI 助手时，可以逐项核对并接受或跳过修改。
+- **配置和代码**　在开始页点「新建文本」。打开 JSON 或 YAML 后，按路径定位字段，直接修改值。用分栏比较文件，批量替换前逐个查看差异。
+- **Markdown 写作**　直接编辑排版后的正文，也可以在分栏模式下同时编辑源码和正文。两边共享选区和撤销记录。移动笔记时可以一起更新相对链接。
+- **保存和恢复**　恢复稿默认另存为副本。写入文档、工作簿和演示文稿前，Kernova 会再次检查原文件，发现改动或删除时先询问。
+- **表格与打印**　剪切后再编辑源单元格，粘贴会保留新输入。另存 CSV 前会提示可能丢失的备注、公式和格式。窄窗口中，幻灯片打印预览移到设置上方。
 
 在开始页点「模板中心」打开实验报告、会议纪要、月度预算或项目周报。文件打开后是未命名副本。试着把月度预算的 `C3` 改成 `480`，检查剩余金额、使用率和柱形图。
 
@@ -58,6 +57,11 @@
 </p>
 
 ## 功能
+
+**[综合文本编辑器](docs/text-editor.md)**
+
+- 在 JSON 或 YAML 中按路径查找配置，改一个值并保留原文件的注释和编码。用[服务配置示例](docs/examples/text/service.yaml)试试。
+- 对照两份文件、按列编辑日志、预览多文件替换。CSV 可在工作簿和原文之间选择，Markdown 笔记库可检查反向链接、编辑文件属性并导出交付稿。
 
 **文档**
 
@@ -85,14 +89,14 @@
 - 在「图片格式」里裁剪、重新着色、调透明度和边框，也能为图片和形状添加阴影。
 - 设置切换效果，按 `F5` 从头放映，`Shift+F5` 从当前页放映，`Alt+F5` 打开演示者视图。
 
-三种窗口都支持撤销和重做、查找替换、打印、导出 PDF 与意外退出后的恢复。按 `Ctrl+,` 打开设置，调整主题、字号和外观。[查看快捷键](docs/shortcuts.md)
+文档、工作簿和演示文稿都支持撤销和重做、查找替换、打印、导出 PDF 与意外退出后的恢复。识别为敏感的文件会跳过最近记录、自动恢复和版本备份。按 `Ctrl+,` 打开设置，调整主题、字号和外观。[查看快捷键](docs/shortcuts.md)
 
 ## 安装
 
 从 [GitHub Releases](https://github.com/EggFine/Kernova/releases/latest) 下载 Windows x64 版本。升级前请先关闭 Kernova。
 
-- **[安装版](https://github.com/EggFine/Kernova/releases/download/v0.3.5/Kernova-v0.3.5-windows-x64-setup.exe)**　运行安装程序后，可从开始菜单或文件的「打开方式」启动 Kernova。安装只对当前用户生效，保留现有默认应用。
-- **[便携版](https://github.com/EggFine/Kernova/releases/download/v0.3.5/Kernova-v0.3.5-windows-x64.zip)**　解压到单独的文件夹，运行 `Kernova.exe`。压缩包包含示例文件和使用指南。
+- **[安装版](https://github.com/EggFine/Kernova/releases/download/v0.3.6/Kernova-v0.3.6-windows-x64-setup.exe)**　运行安装程序后，可从开始菜单或文件的「打开方式」启动 Kernova。安装只对当前用户生效，保留现有默认应用。
+- **[便携版](https://github.com/EggFine/Kernova/releases/download/v0.3.6/Kernova-v0.3.6-windows-x64.zip)**　解压到单独的文件夹，运行 `Kernova.exe`。压缩包包含示例文件和使用指南。
 
 程序尚未签名。若 Windows 提示未知发布者，请先核实下载来源。在「设置 → 关于」里可以检查更新，也可以关闭每日自动检查。
 
@@ -102,6 +106,7 @@
 
 | 类型 | Kernova 格式 | 其他可打开的格式 |
 | --- | --- | --- |
+| 文本 | 原格式 | TXT、LOG、JSON、JSONC、JSONL、NDJSON、YAML、TOML、INI、CSV、TSV、[其他格式](docs/text-editor.md) |
 | 文档 | `.knd` | `.doc`、`.docx`、`.docm`、`.dotx`、`.dotm`、`.md`、`.markdown`、PDF 文字 |
 | 表格 | `.kns` | `.xlsx`、`.xlsm`、`.csv` |
 | 演示文稿 | `.knp` | `.pptx`、`.pptm`、`.ppsx`、`.ppsm` |
@@ -195,7 +200,7 @@ sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayl
   libxcb-render0-dev libvulkan-dev libfontconfig-dev libfreetype-dev fonts-wqy-zenhei
 ```
 
-[项目结构](docs/architecture.md) · [贡献指南](CONTRIBUTING.md) · [贡献者许可协议](CLA.md)
+[项目结构](docs/architecture.md)　[贡献指南](CONTRIBUTING.md)　[贡献者许可协议](CLA.md)
 
 ## 许可
 

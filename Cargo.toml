@@ -7,7 +7,9 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+unicode-segmentation = "1"
 tempfile = "3.27"
+same-file = "1"
 async-channel.workspace = true
 gpui-kit.workspace = true
 # The local time, for when the documents in 文件's list were changed.
@@ -22,6 +24,7 @@ kernova-drawing.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
 kernova-markdown.workspace = true
+kernova-text.workspace = true
 kernova-mcp.workspace = true
 # The workbooks and presentations `kernova export-pdf` and `kernova
 # convert` work on.
@@ -53,7 +56,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 rust-version = "1.100"
 # Kernova is dual-licensed: GPL-3.0-only, or a commercial license from
@@ -64,7 +67,7 @@ license = "GPL-3.0-only"
 async-channel = "2"
 # GPUI Fast, the engine neo-ui is built on, rather than the default
 # upstream GPUI: one engine only, for the whole app.
-gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "tree-sitter", "tree-sitter-yaml", "tree-sitter-bash", "tree-sitter-css", "tree-sitter-html", "tree-sitter-rust", "tree-sitter-python", "tree-sitter-sql", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-toml"] }
 # Reads PDF files for kernova-pdf: parsing, fonts, CMaps and decryption.
 hayro-interpret = "0.10"
 interprocess = "2.4"
@@ -88,6 +91,7 @@ kernova-review = { path = "crates/kernova-review" }
 kernova-theme = { path = "crates/kernova-theme" }
 kernova-xlsx = { path = "crates/kernova-xlsx" }
 kernova-markdown = { path = "crates/kernova-markdown" }
+kernova-text = { path = "crates/kernova-text" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"
@@ -104,3 +108,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "3c31479d7099178be0ed8a1ea2b2a281f3f481f6" }
 neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "3c31479d7099178be0ed8a1ea2b2a281f3f481f6" }
 neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "3c31479d7099178be0ed8a1ea2b2a281f3f481f6" }
+
+[patch.crates-io]
+# 0.7.2 on crates.io counts lines with signed 16-bit integers. Use the
+# upstream scanner with wider positions for GPUI and the structure index.
+tree-sitter-yaml = { git = "https://github.com/tree-sitter-grammars/tree-sitter-yaml", rev = "aac6d687dae4391131dfb1cc5eb002c21bb34a44" }

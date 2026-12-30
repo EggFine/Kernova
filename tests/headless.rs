@@ -177,3 +177,39 @@ fn doc97_convert_writes_binary_word_and_can_convert_back() {
     }
     let _ = std::fs::remove_dir_all(data);
 }
+
+#[test]
+fn pdf_export_refuses_an_input_path_or_alias_before_opening_the_renderer() {
+    let dir = app_data("pdf-aliases");
+    for ext in ["docx", "xlsx", "pptx", "knp", "csv", "md", "yaml", "pdf"] {
+        let input = dir.join(format!("example.{ext}"));
+        let alias = dir.join(format!("{ext}-alias.pdf"));
+        std::fs::write(&input, b"original").unwrap();
+        std::fs::hard_link(&input, &alias).unwrap();
+        for output in [&input, &alias] {
+            let result = kernova(&dir)
+                .arg("export-pdf")
+                .arg(&input)
+                .arg(output)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(2));
+            assert_eq!(std::fs::read(&input).unwrap(), b"original");
+            assert_eq!(std::fs::read(output).unwrap(), b"original");
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.join(format!("{ext}-symlink.pdf"));
+            std::os::unix::fs::symlink(&input, &link).unwrap();
+            let result = kernova(&dir)
+                .arg("export-pdf")
+                .arg(&input)
+                .arg(&link)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(2));
+            assert!(link.is_symlink());
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

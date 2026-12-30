@@ -800,10 +800,10 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
             '\t' => paint("→", look, start, false, None, window, cx),
             kernova_document::LINE_BREAK => paint("↵", look, start, false, None, window, cx),
             kernova_document::COLUMN_BREAK => {
-                paint("······分栏符······", look, start, false, None, window, cx)
+                paint("——分栏符——", look, start, false, None, window, cx)
             }
             kernova_document::PAGE_BREAK => {
-                paint("······分页符······", look, start, false, None, window, cx)
+                paint("——分页符——", look, start, false, None, window, cx)
             }
             _ => {}
         }

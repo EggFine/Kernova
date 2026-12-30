@@ -1,9 +1,19 @@
 //! A Markdown file is a text buffer. The paginated editor is a projection
 //! for print, export and document tools, never the source of a Markdown save.
+mod attachments;
 mod edit;
+mod panel;
+mod sync;
+mod table;
+mod writer;
+pub(super) use attachments::Pictures;
+use std::ops::Range;
+use sync::Projection;
+use writer::Writer;
 #[cfg(test)]
 mod tests;
 mod view;
+mod visual;
 
 use super::{
     BrowseDocument, CloseDocument, NewDocument, OpenDocument, Print, SaveDocument, SaveDocumentAs,
@@ -19,7 +29,7 @@ use gpui_kit::{
     *,
 };
 use kernova_markdown::writing::{Index, Ink, Source};
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 pub(super) const CONTEXT: &str = "MarkdownWorkspace";
 type Images = Arc<HashMap<String, PathBuf>>;
@@ -29,22 +39,31 @@ enum Mode {
     Source,
     Split,
     Preview,
+    Write,
 }
 
 pub(super) struct Markdown {
     pub input: Entity<EditorState>,
-    colors: input::TextDecorationCollection,
+    pub(super) colors: input::TextDecorationCollection,
     preview: Entity<TextViewState>,
     preview_focus: FocusHandle,
     requested: Mode,
+    writer: Writer,
+    panel: Option<panel::Panel>,
+    frame: Projection,
+    ratio: u16,
+    dragging: bool,
+    paused: bool,
+    compact: bool,
+    focus_mode: bool,
     outline: Option<bool>,
     outline_scroll: neo_ui::SmoothUniformScroll,
     active_heading: std::cell::Cell<Option<usize>>,
     wrap: bool,
-    saved: Source,
-    recovered: bool,
+    pub(super) saved: Source,
+    pub(super) recovered: bool,
     pub dirty: bool,
-    revision: u64,
+    pub(super) revision: u64,
     indexed: u64,
     projected: u64,
     index: Arc<Index>,
@@ -72,6 +91,9 @@ impl Snapshot {
 }
 
 impl Markdown {
+    pub(super) fn trace_source_paint(&self) {
+        self.frame.source_paint(self.revision);
+    }
     pub(super) fn snapshot(&self, cx: &App) -> Snapshot {
         Snapshot {
             text: self.input.read(cx).text().clone(),
@@ -86,25 +108,45 @@ impl Markdown {
     }
 
     fn mode(&self, w: &Window) -> Mode {
-        if self.requested == Mode::Split && w.viewport_size().width < px(800.) {
-            Mode::Source
+        if self.requested == Mode::Split && (self.compact || w.viewport_size().width < px(800.)) {
+            if self.writer.active {
+                Mode::Write
+            } else {
+                Mode::Source
+            }
         } else {
             self.requested
         }
     }
     pub fn focus(&self, w: &mut Window, cx: &mut App) {
-        if self.mode(w) == Mode::Preview {
+        if self.mode(w) == Mode::Preview || self.writing(w) {
             w.focus(&self.preview_focus, cx);
         } else {
             w.focus(&self.input.focus_handle(cx), cx);
         }
     }
+    fn writing(&self, w: &Window) -> bool {
+        self.mode(w) == Mode::Write || self.mode(w) == Mode::Split && self.writer.active
+    }
     fn highlight(&self, cx: &mut App) {
         let theme = cx.theme();
+        let buffer = self.input.read(cx);
+        let visible = buffer.visible_row_range().map(|rows| {
+            buffer
+                .text()
+                .line_start_offset(rows.start.saturating_sub(100))
+                ..buffer.text().line_start_offset(rows.end + 100)
+        });
         let decorations = self
             .index
             .spans
             .iter()
+            .filter(|(r, _)| {
+                buffer.text().len() <= sync::LARGE
+                    || visible.as_ref().map_or(r.start < sync::LARGE, |v| {
+                        r.end >= v.start && r.start <= v.end
+                    })
+            })
             .map(|(r, ink)| {
                 let mut style = HighlightStyle::default();
                 match ink {
@@ -145,30 +187,10 @@ impl Markdown {
             if e.is_composing() {
                 return;
             }
+            e.begin_undo_group();
             e.replace_ranges([(edit.at, edit.value)], w, cx);
             e.set_selected_range(edit.select, cx);
-        });
-    }
-
-    fn reveal(&self, offset: usize, cx: &mut App) {
-        let Some(at) = offset.checked_sub(self.index.body) else {
-            return;
-        };
-        self.preview.update(cx, |p, cx| {
-            let rendered = p.rendered_text();
-            let Some(before) = rendered.source().get(..at) else {
-                return;
-            };
-            let start = before.rfind('\n').map_or(0, |i| i + 1);
-            let end = at
-                + rendered.source()[at..]
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .len();
-            if let Some(target) = rendered.range_for_source(start..end) {
-                let _ = p.reveal_range(target, cx);
-            }
+            e.end_undo_group();
         });
     }
 }
@@ -182,10 +204,14 @@ pub(super) fn bind_keys(cx: &mut App) {
         }
     };
     view::bind_keys(cx);
+    crate::shortcuts::register(cx, |cx| {
+        cx.bind_keys([
+            crate::shortcuts::binding(0, NewDocument, CONTEXT, cx),
+            crate::shortcuts::binding(1, SaveDocument, CONTEXT, cx),
+            crate::shortcuts::binding(2, SaveDocumentAs, CONTEXT, cx),
+        ]);
+    });
     cx.bind_keys([
-        crate::shortcuts::binding(0, NewDocument, CONTEXT, cx),
-        crate::shortcuts::binding(1, SaveDocument, CONTEXT, cx),
-        crate::shortcuts::binding(2, SaveDocumentAs, CONTEXT, cx),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenDocument, Some(CONTEXT)),
         KeyBinding::new(key("cmd-p", "ctrl-p"), Print, Some(CONTEXT)),
         KeyBinding::new(key("cmd-w", "ctrl-w"), CloseDocument, Some(CONTEXT)),
@@ -227,17 +253,40 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.project = Some(super::text::Project::new(w, cx));
+        let raw = self.text.as_ref();
         let input = cx.new(|cx| {
             EditorState::new(w, cx)
-                .language("markdown")
-                .placeholder("用 # 加空格写标题，或直接输入正文")
+                .language(raw.map_or("markdown", |t| t.grammar()))
+                .folding(raw.is_some())
+                .match_brackets(raw.is_some())
+                .indent_guides(raw.is_some())
+                .placeholder(if raw.is_some() {
+                    "输入文本"
+                } else {
+                    "用 # 加空格写标题，或直接输入正文"
+                })
                 .line_number(true)
-                .soft_wrap(true)
+                .soft_wrap(raw.is_none_or(|t| t.wrap))
                 .searchable(true)
                 .default_value(saved.text.to_string())
         });
         let colors = input.update(cx, |e, cx| e.create_decorations_collection(Vec::new(), cx));
-        let preview = cx.new(|cx| TextViewState::markdown("", cx).scrollable(true));
+        let preview = cx.new(|cx| {
+            TextViewState::markdown("", cx)
+                .scrollable(true)
+                .hit_testable(true)
+        });
+        let prefs = crate::state::current(cx);
+        let requested = match prefs.markdown_mode.as_deref() {
+            _ if raw.is_some() => Mode::Source,
+            Some("write") => Mode::Write,
+            Some("preview") => Mode::Preview,
+            Some("source") => Mode::Source,
+            Some("split") => Mode::Split,
+            _ if saved.text.is_empty() => Mode::Write,
+            _ => Mode::Split,
+        };
         let events = cx.subscribe_in(&input, w, |this, input, event, w, cx| {
             if !matches!(event, InputEvent::Change) {
                 return;
@@ -246,57 +295,66 @@ impl Workspace {
                 return;
             };
             md.revision += 1;
+            md.frame.input(md.revision, md.pending.is_some());
+            if this.text.is_none() {
+                md.defer_full_layout(cx);
+            }
+            md.paused = false;
+            md.writer.composing = None;
             let buf = input.read(cx).text();
             md.dirty =
                 md.recovered || buf.len() != md.saved.text.len() || buf != md.saved.text.as_ref();
             this.unsaved_edits = true;
+            this.project_input_changed();
+            if this.text.is_some() {
+                this.text_changed(w, cx)
+            } else {
+                this.refresh_markdown(cx)
+            }
             this.update_title(w, cx);
-            this.refresh_markdown(false, cx);
             cx.notify();
         });
         let mut last = None;
         let cursor = cx.observe_in(&input, w, move |this, input, w, cx| {
-            let Some(md) = &this.markdown else {
+            let Some(md) = this.markdown.as_mut().filter(|md| md.input == input) else {
                 return;
             };
+            if input.focus_handle(cx).is_focused(w) && md.writer.active {
+                md.writer.deactivate();
+                cx.notify();
+            }
             let e = input.read(cx);
-            let at = e.cursor();
-            if last.is_some_and(|(pos, _)| pos == at) {
+            let large = e.text().len() > sync::LARGE;
+            let key = (e.cursor(), e.selected_range(), e.visible_row_range());
+            if last.as_ref() == Some(&key) {
                 return;
             }
-            let line = e.cursor_position().line;
-            let moved = last.is_some_and(|(_, old)| old != line);
-            last = Some((at, line));
-            if moved
-                && md.indexed == md.revision
-                && md.mode(w) == Mode::Split
-                && input.focus_handle(cx).is_focused(w)
-            {
+            let moved = last.as_ref().is_none_or(|(at, _, _)| *at != key.0);
+            let scrolled = last.as_ref().is_some_and(|(_, _, rows)| rows != &key.2);
+            if let Some(t) = &mut this.text {
+                t.source_selection(&key.1);
+                last = Some(key);
+                cx.notify();
+                return;
+            }
+            last = Some(key);
+            if scrolled && !moved && !md.paused && md.mode(w) == Mode::Split && !md.writer.active {
+                let bounds = e.input_bounds();
+                let (at, _) = e.index_for_mouse_position(bounds.center());
                 md.reveal(at, cx);
+            } else if moved && !md.paused && md.mode(w) != Mode::Source {
+                md.reveal(e.cursor(), cx);
+            }
+            if !moved && md.indexed == md.revision && large {
+                md.highlight(cx);
             }
             cx.notify();
         });
-        // The preview parser runs asynchronously. Follow the caret once per
-        // new parse, never when the reader scrolls or selects preview text.
-        let mut previous = preview.read(cx).rendered_text();
-        let rendered = cx.observe_in(&preview, w, move |this, view, w, cx| {
-            let Some(md) = &this.markdown else {
-                return;
-            };
-            let current = view.read(cx).rendered_text();
-            if previous == current {
-                return;
-            }
-            previous = current;
-            if md.mode(w) == Mode::Split
-                && md.input.focus_handle(cx).is_focused(w)
-                && md.indexed == md.revision
-            {
-                md.reveal(md.input.read(cx).cursor(), cx);
-            }
-        });
+        let rendered = Markdown::observe_preview(&preview, w, cx);
         let theme = cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
-            if let Some(md) = &this.markdown {
+            if this.text.is_some() {
+                this.text_highlights(cx)
+            } else if let Some(md) = &this.markdown {
                 md.highlight(cx);
             }
         });
@@ -305,8 +363,19 @@ impl Workspace {
             colors,
             preview,
             preview_focus: cx.focus_handle(),
-            requested: Mode::Split,
-            outline: None,
+            requested,
+            writer: Writer {
+                active: requested == Mode::Write,
+                ..Default::default()
+            },
+            frame: Projection::default(),
+            panel: None,
+            compact: false,
+            focus_mode: false,
+            ratio: prefs.markdown_split.unwrap_or(500).clamp(200, 800),
+            dragging: false,
+            paused: false,
+            outline: prefs.markdown_outline,
             outline_scroll: neo_ui::SmoothUniformScroll::new(),
             active_heading: std::cell::Cell::default(),
             wrap: true,
@@ -315,7 +384,11 @@ impl Workspace {
             recovered,
             revision: 1,
             indexed: 0,
-            projected: if recovered { 0 } else { 1 },
+            projected: if recovered || self.text.is_some() {
+                0
+            } else {
+                1
+            },
             index: Arc::default(),
             images: Arc::default(),
             _events: events,
@@ -326,78 +399,26 @@ impl Workspace {
             pending: None,
             pending_history: None,
         });
+        if requested == Mode::Write {
+            self.markdown.as_ref().unwrap().ensure_body(cx);
+        }
         self.unsaved_edits = recovered;
-        self.refresh_markdown(true, cx);
+        if self.text.is_some() {
+            self.text_changed(w, cx)
+        } else {
+            self.refresh_markdown(cx)
+        }
         self.update_title(w, cx);
         self.focus_editor(w, cx);
         cx.notify();
     }
 
-    /// Parse a rope snapshot away from the UI thread. A slow old parse
-    /// cannot overwrite a newer buffer, including after opening a new file.
-    fn refresh_markdown(&mut self, immediate: bool, cx: &mut Context<Self>) {
-        let Some(md) = self.markdown.as_mut() else {
-            return;
-        };
-        let revision = md.revision;
-        let source = md.input.read(cx).text().clone();
-        let id = md.input.entity_id();
-        let folder = self
-            .file
-            .as_ref()
-            .and_then(|f| f.path.parent().map(PathBuf::from));
-        md.pending = Some(cx.spawn(async move |this, cx| {
-            if !immediate {
-                cx.background_executor()
-                    .timer(Duration::from_millis(125))
-                    .await;
-            }
-            let (text, index, images) = cx
-                .background_spawn(async move {
-                    let text = source.to_string();
-                    let index = Index::parse(&text);
-                    let mut images = HashMap::new();
-                    if let Some(parent) = &folder {
-                        for name in &index.images {
-                            if !images.contains_key(name)
-                                && let Some(path) =
-                                    kernova_format::local_markdown_file(parent, name)
-                            {
-                                images.insert(name.clone(), path);
-                            }
-                        }
-                    }
-                    (text, index, images)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(md) = &mut this.markdown else {
-                    return;
-                };
-                if md.revision != revision || md.input.entity_id() != id {
-                    return;
-                }
-                md.index = Arc::new(index);
-                md.indexed = revision;
-                if let Some(anchor) = md.initial_anchor.take()
-                    && let Some(h) = md.index.headings.iter().find(|h| h.anchor == anchor)
-                {
-                    md.input
-                        .update(cx, |e, cx| e.set_selected_range(h.offset..h.offset, cx));
-                }
-                md.images = Arc::new(images);
-                md.preview
-                    .update(cx, |p, cx| p.set_text(&text[md.index.body..], cx));
-                md.highlight(cx);
-                cx.notify();
-            });
-        }));
-    }
-
     pub(super) fn markdown_moved(&mut self, cx: &mut Context<Self>) {
         if let Some(md) = &mut self.markdown {
             md.revision += 1;
-            self.refresh_markdown(true, cx);
+            md.images = Arc::default();
+            md.defer_full_layout(cx);
+            self.refresh_markdown(cx);
         }
     }
 
@@ -413,7 +434,13 @@ impl Workspace {
         }
         let value = md.input.read(cx).value();
         let folder = self.file.as_ref().and_then(|file| file.path.parent());
-        let doc = kernova_format::import_markdown(value.as_bytes(), folder).document;
+        let doc = if self.text.is_some() {
+            // Print source literally. A link in a configuration value must
+            // never trigger Markdown attachment resolution.
+            crate::output::literal_document(&value)
+        } else {
+            kernova_format::import_markdown(value.as_bytes(), folder).document
+        };
         md.projected = md.revision;
         self.editor.update(cx, |e, cx| e.set_document(doc, cx));
     }
@@ -422,31 +449,48 @@ impl Workspace {
         let Some(md) = &mut self.markdown else {
             return;
         };
+        if md.writer.composing.take().is_some() {
+            cx.notify();
+            return;
+        }
         if md.mode(w) == Mode::Preview {
-            // A next-frame callback still sees the old dispatch tree.
-            // Deliver this action after the source pane actually renders.
             md.pending_history = Some(undo);
             self.change_mode(Mode::Source, w, cx);
         } else {
             md.focus(w, cx);
-            if undo {
-                w.dispatch_action(Box::new(input::Undo), cx);
-            } else {
-                w.dispatch_action(Box::new(input::Redo), cx);
-            }
+            let handle = md.input.focus_handle(cx);
+            w.defer(cx, move |w, cx| {
+                if undo {
+                    handle.dispatch_action(&input::Undo, w, cx);
+                } else {
+                    handle.dispatch_action(&input::Redo, w, cx);
+                }
+            });
         }
     }
 
     fn change_mode(&mut self, mode: Mode, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(md) = &mut self.markdown {
             md.requested = mode;
-            if mode == Mode::Split && w.viewport_size().width < px(1000.) {
-                md.outline = Some(false);
+            md.paused = false;
+            if mode != Mode::Split {
+                md.writer.deactivate();
+                md.writer.active = mode == Mode::Write;
+            }
+            if md.writing(w) {
+                md.ensure_body(cx);
             }
             md.focus(w, cx);
             if mode != Mode::Source {
                 md.reveal(md.input.read(cx).cursor(), cx);
             }
+            let name = match mode {
+                Mode::Source => "source",
+                Mode::Split => "split",
+                Mode::Write => "write",
+                Mode::Preview => "preview",
+            };
+            crate::state::update(cx, |s| s.markdown_mode = Some(name.into()));
             cx.notify();
         }
     }
@@ -455,7 +499,9 @@ impl Workspace {
         let Some(md) = &mut self.markdown else {
             return;
         };
-        if md.mode(w) == Mode::Preview {
+        md.panel = None;
+        md.writer.deactivate();
+        if matches!(md.mode(w), Mode::Preview | Mode::Write) {
             md.requested = Mode::Source;
         }
         md.focus(w, cx);
@@ -470,6 +516,13 @@ impl Workspace {
         if md.mode(w) == Mode::Preview {
             return;
         }
+        if md.writer.composing.is_some() {
+            return;
+        }
+        if md.writing(w) && matches!(mark, Mark::Link | Mark::Picture) {
+            self.link_form(mark == Mark::Picture, w, cx);
+            return;
+        }
         let buffer = md.input.read(cx);
         let change = edit::change_in(buffer.text(), buffer.selected_range(), mark);
         md.replace(change, w, cx);
@@ -480,6 +533,14 @@ impl Workspace {
         let Some(md) = &self.markdown else {
             return;
         };
+        if let Some(panel) = &md.panel
+            && panel.focused(w, cx)
+            && !matches!(panel, panel::Panel::Source { .. })
+        {
+            self.apply_panel(w, cx);
+            cx.stop_propagation();
+            return;
+        }
         let e = md.input.read(cx);
         if action.secondary
             || action.shift
@@ -508,54 +569,9 @@ impl Workspace {
         }
     }
 
-    pub(super) fn picture_links(
-        &mut self,
-        paths: &[PathBuf],
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(md) = &self.markdown else {
-            return;
-        };
-        let parent = self.file.as_ref().and_then(|f| f.path.parent());
-        let mut links = Vec::new();
-        for path in paths {
-            let Some(relative) = parent.and_then(|p| path.strip_prefix(p).ok()) else {
-                self.notify(
-                    neo_ui::Toast::warning("请先保存 Markdown，再拖入同目录或子目录中的图片。"),
-                    w,
-                    cx,
-                );
-                return;
-            };
-            let url = relative
-                .to_string_lossy()
-                .replace('\\', "/")
-                .replace('%', "%25")
-                .replace(' ', "%20")
-                .replace('#', "%23")
-                .replace('?', "%3F")
-                .replace(')', "%29")
-                .replace('(', "%28");
-            let label = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .replace(']', "\\]");
-            links.push(format!("![{label}]({url})"));
-        }
-        let at = md.input.read(cx).selected_range();
-        md.replace(Change::wrap(at, &links.join("\n\n"), "", ""), w, cx);
-        if md.mode(w) == Mode::Preview {
-            self.change_mode(Mode::Source, w, cx);
-        } else {
-            self.focus_editor(w, cx);
-        }
-    }
-
     fn toggle_task(
         &mut self,
-        revision: u64,
+        location: sync::Location,
         range: std::ops::Range<usize>,
         checked: bool,
         w: &mut Window,
@@ -564,21 +580,22 @@ impl Workspace {
         let Some(md) = &self.markdown else {
             return;
         };
-        if md.revision != revision || md.indexed != revision {
+        if !md.accepts(location) {
             return;
         }
-        let at = range.start + md.index.body..range.end + md.index.body;
+        let at = md.frame.absolute(range.clone());
         let input = md.input.read(cx);
         // TextView may still be showing the previous parse even though
         // set_text has received the current revision.
         let rendered = md.preview.read(cx).rendered_text();
         let source = rendered.source();
-        if input.is_composing()
-            || !matches!(source.get(range), Some("[ ]" | "[x]" | "[X]"))
+        if at.end > input.text().len()
+            || input.is_composing()
+            || !matches!(source.get(range.clone()), Some("[ ]" | "[x]" | "[X]"))
             || !input
                 .text()
-                .try_slice(md.index.body..)
-                .is_ok_and(|body| body == source)
+                .try_slice(at.clone())
+                .is_ok_and(|text| text == source[range])
         {
             return;
         }

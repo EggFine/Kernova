@@ -154,6 +154,7 @@ impl PresentationWindow {
     pub(super) fn backstage_view(
         &mut self,
         page: BackstagePage,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         fn command(
@@ -171,8 +172,8 @@ impl PresentationWindow {
         let content = match page {
             BackstagePage::New => self.new_page(cx),
             BackstagePage::Open => self.open_page(cx),
-            BackstagePage::Print => self.print_page(cx),
-            BackstagePage::Export => self.export_page(cx),
+            BackstagePage::Print => self.print_page(window, cx),
+            BackstagePage::Export => self.export_page(window, cx),
         };
         Backstage::new("backstage")
             .focus(&self.backstage_focus)
@@ -192,7 +193,7 @@ impl PresentationWindow {
                     }),
                 )
                 .icon(IconName::Save)
-                .tooltip("保存 (Ctrl+S)")
+                .tooltip(crate::shortcuts::tip(1, "保存", cx))
                 .disabled(busy),
             )
             .item(
@@ -204,7 +205,7 @@ impl PresentationWindow {
                     }),
                 )
                 .icon(IconName::SaveAll)
-                .tooltip("另存为 (F12)")
+                .tooltip(crate::shortcuts::tip(2, "另存为", cx))
                 .disabled(busy),
             )
             .item(
@@ -281,7 +282,7 @@ impl PresentationWindow {
     /// its own.
     fn new_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let shown = cx.entity().downgrade();
-        crate::start::new_buttons(Some(NewKind::Presentation), move |kind, window, cx| {
+        crate::start::new_buttons(cx, Some(NewKind::Presentation), move |kind, window, cx| {
             let _ = shown.update(cx, |this, cx| this.close_backstage(window, cx));
             crate::start::open_new(kind, cx);
         })

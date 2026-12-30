@@ -220,9 +220,13 @@ impl WorkbookWindow {
     /// 打印: a PDF in the temporary folder, opened in the system's PDF
     /// viewer, whose print dialog picks the printer.
     pub(super) fn print_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = std::env::temp_dir()
-            .join("Kernova")
-            .join(format!("{}（打印）.pdf", self.pdf_stem()));
+        let path = match crate::output::print_path(&self.pdf_stem()) {
+            Ok(path) => path,
+            Err(e) => {
+                self.notify(Toast::error(format!("无法创建打印文件。{e}")), window, cx);
+                return;
+            }
+        };
         self.close_backstage(window, cx);
         self.write_pdf(path, true, window, cx);
     }
@@ -239,17 +243,19 @@ impl WorkbookWindow {
         let path = cx.prompt_for_new_path(&directory, Some(&name));
         self.close_backstage(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut path))) = path.await else {
+            let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            let is_pdf = path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
-            if !is_pdf {
-                path.set_extension("pdf");
-            }
+            let suffix = crate::output::pdf_suffix(&path);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.write_pdf(path, false, window, cx)
+                crate::output::destination(
+                    this,
+                    path,
+                    suffix,
+                    window,
+                    cx,
+                    move |this, path, window, cx| this.write_pdf(path, false, window, cx),
+                )
             });
         })
         .detach();
@@ -392,7 +398,7 @@ impl WorkbookWindow {
                     }),
                 )
                 .icon(IconName::Save)
-                .tooltip("保存 (Ctrl+S)")
+                .tooltip(crate::shortcuts::tip(1, "保存", cx))
                 .disabled(busy),
             )
             .item(
@@ -404,7 +410,7 @@ impl WorkbookWindow {
                     }),
                 )
                 .icon(IconName::SaveAll)
-                .tooltip("另存为 (F12)")
+                .tooltip(crate::shortcuts::tip(2, "另存为", cx))
                 .disabled(busy),
             )
             .item(
@@ -484,6 +490,7 @@ impl WorkbookWindow {
     fn new_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let book = cx.entity().downgrade();
         crate::start::new_buttons(
+            cx,
             Some(crate::start::NewKind::Workbook),
             move |kind, window, cx| {
                 let _ = book.update(cx, |this, cx| this.close_backstage(window, cx));

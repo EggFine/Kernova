@@ -179,9 +179,13 @@ impl PresentationWindow {
     /// 打印: a PDF in the temporary folder, opened in the system's PDF
     /// viewer, whose print dialog picks the printer.
     pub(super) fn print_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = std::env::temp_dir()
-            .join("Kernova")
-            .join(format!("{}（打印）.pdf", self.pdf_stem()));
+        let path = match crate::output::print_path(&self.pdf_stem()) {
+            Ok(path) => path,
+            Err(e) => {
+                self.notify(Toast::error(format!("无法创建打印文件。{e}")), window, cx);
+                return;
+            }
+        };
         self.write_pdf(path, true, window, cx);
     }
 
@@ -204,17 +208,19 @@ impl PresentationWindow {
         let name = format!("{}.pdf", self.pdf_stem());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut path))) = path.await else {
+            let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            let is_pdf = path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
-            if !is_pdf {
-                path.set_extension("pdf");
-            }
+            let suffix = crate::output::pdf_suffix(&path);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.write_pdf(path, false, window, cx)
+                crate::output::destination(
+                    this,
+                    path,
+                    suffix,
+                    window,
+                    cx,
+                    move |this, path, window, cx| this.write_pdf(path, false, window, cx),
+                )
             });
         })
         .detach();
@@ -313,7 +319,7 @@ impl PresentationWindow {
                 RANGES
                     .iter()
                     .fold(
-                        Segmented::new("print-range").trough(),
+                        Segmented::new("print-range").small().trough(),
                         |choices, (_, label)| choices.child(*label),
                     )
                     .selected_index(range)
@@ -465,7 +471,7 @@ impl PresentationWindow {
             .flex_1()
             .min_w_0()
             .h_full()
-            .min_h(px(360.))
+            .min_h_0()
             .bg(ground)
             .rounded_md()
             .child(div().flex_1().min_h_0().children(sheet))
@@ -509,25 +515,44 @@ impl PresentationWindow {
 
     /// A backstage page of 打印 or 导出: its column on the left, the pages
     /// the settings make on the right.
-    fn with_preview(&self, column: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .size_full()
-            .items_start()
-            .gap_6()
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .w(rems(28.))
-                    .gap_5()
-                    .items_start()
-                    .child(column),
-            )
-            .child(self.print_preview(cx))
-            .into_any_element()
+    fn with_preview(
+        &self,
+        column: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let area = window.viewport_size();
+        let preview = h_flex().min_w_0().child(self.print_preview(cx));
+        if area.width < (window.rem_size() * 62.).max(px(1060.)) {
+            v_flex()
+                .w_full()
+                .gap_4()
+                .items_stretch()
+                .child(
+                    preview
+                        .w_full()
+                        .flex_none()
+                        .h((area.height * 0.43).clamp(px(245.), px(420.))),
+                )
+                .child(column)
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap_4()
+                .child(div().w(rems(26.)).flex_none().child(column))
+                .child(
+                    preview
+                        .flex_1()
+                        .h((area.height - px(224.)).clamp(px(360.), px(980.))),
+                )
+                .into_any_element()
+        }
     }
 
     /// 打印: the button, the settings, and the pages they print.
-    pub(super) fn print_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn print_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let ready = self.print_settings(cx).is_ok();
         let column = v_flex()
@@ -547,11 +572,11 @@ impl PresentationWindow {
                 "Kernova 先把这些页生成 PDF，再用系统的 PDF 阅读器打开。在阅读器的打印对话框里选择打印机和份数。",
             ))
             .into_any_element();
-        self.with_preview(column, cx)
+        self.with_preview(column, window, cx)
     }
 
     /// 导出: a PDF, with the same settings and preview as 打印.
-    pub(super) fn export_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn export_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let ready = self.print_settings(cx).is_ok();
         let column = v_flex()
@@ -580,7 +605,7 @@ impl PresentationWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.export_pdf(window, cx))),
             )
             .into_any_element();
-        self.with_preview(column, cx)
+        self.with_preview(column, window, cx)
     }
 }
 

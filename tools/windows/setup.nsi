@@ -47,6 +47,33 @@ FunctionEnd
   !insertmacro ${action} xlsx
   !insertmacro ${action} pptx
   !insertmacro ${action} md
+  !insertmacro ${action} markdown
+  !insertmacro ${action} txt
+  !insertmacro ${action} log
+  !insertmacro ${action} yaml
+  !insertmacro ${action} yml
+  !insertmacro ${action} json
+  !insertmacro ${action} jsonc
+  !insertmacro ${action} jsonl
+  !insertmacro ${action} ndjson
+  !insertmacro ${action} toml
+  !insertmacro ${action} ini
+  !insertmacro ${action} env
+  !insertmacro ${action} editorconfig
+  !insertmacro ${action} properties
+  !insertmacro ${action} xml
+  !insertmacro ${action} html
+  !insertmacro ${action} svg
+  !insertmacro ${action} css
+  !insertmacro ${action} sql
+  !insertmacro ${action} sh
+  !insertmacro ${action} ps1
+  !insertmacro ${action} rs
+  !insertmacro ${action} py
+  !insertmacro ${action} js
+  !insertmacro ${action} ts
+  !insertmacro ${action} csv
+  !insertmacro ${action} tsv
 !macroend
 
 Section

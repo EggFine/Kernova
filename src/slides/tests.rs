@@ -535,9 +535,11 @@ async fn saving_as_knp_and_pptx_reads_back_the_same(cx: &mut TestAppContext) {
     let path = write_sample(&dir, "规划.knp", PresentationFormat::Native);
     let (window, shown) = open_slides(cx).await;
     load(window, &shown, path.clone(), cx);
-    // Ctrl+S saves to its own file, in its own format.
+    // Recreating a file deleted elsewhere requires an explicit choice.
     std::fs::remove_file(&path).expect("remove the file");
     press(window, "ctrl-s", cx);
+    assert!(!path.exists());
+    click_label(window, "重新创建", cx);
     let (format, again) = kernova_format::presentation::open(&path).expect("read back");
     assert_eq!(format, PresentationFormat::Native);
     assert_eq!(again.presentation, sample());
@@ -595,9 +597,14 @@ async fn saving_over_a_file_with_lost_content_asks_first(cx: &mut TestAppContext
     // 取消 leaves the file alone.
     click_id(window, answer(2), cx);
     assert!(!path.exists());
-    // 仍然覆盖 writes it, and does not ask again.
+    // Cancelling the later conflict must not silently waive import losses.
     press(window, "ctrl-s", cx);
-    click_id(window, answer(1), cx);
+    click_label(window, "仍然覆盖", cx);
+    click_id(window, answer(2), cx);
+    assert!(!path.exists());
+    press(window, "ctrl-s", cx);
+    click_label(window, "仍然覆盖", cx);
+    click_label(window, "重新创建", cx);
     assert!(path.exists());
     cx.update(|cx| {
         assert!(
@@ -3656,8 +3663,20 @@ async fn an_unsaved_presentation_is_copied_and_offered_back_after_a_crash(cx: &m
         assert_eq!(this.file.as_ref().map(|file| file.path.clone()), path);
         assert_eq!(this.display_name(), "规划.knp");
     });
-    // Saving it removes the copy.
+    // Save the draft under a new name, then retire the crash copy.
+    let recovered = dir.join("规划（已恢复）.knp");
     press(second, "ctrl-s", cx);
+    cx.simulate_new_path_selection(|_| Some(recovered.clone()));
+    settle(second, cx);
+    assert_eq!(
+        kernova_format::presentation::open(&recovered)
+            .unwrap()
+            .1
+            .presentation
+            .slides()
+            .len(),
+        count
+    );
     cx.update(|cx| assert!(!other.read(cx).is_modified()));
     act(second, &other, cx, |this, _, cx| this.autosave(cx));
     act(second, &other, cx, |this, _, _| {
@@ -4691,4 +4710,58 @@ async fn picture_format_dresses_the_pictures_selected_and_resets_them(cx: &mut T
     });
     cx.update(|cx| assert_ne!(shown.read(cx).home.tab, PICTURE_FORMAT));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn recovered_copy_never_overwrites_a_changed_source(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("external.knp");
+    let orphan = crate::recovery::abandoned_copy(&path, crate::recovery::CopyKind::Presentation);
+    write_sample(
+        dir.path(),
+        path.file_name().unwrap().to_str().unwrap(),
+        PresentationFormat::Native,
+    );
+    let before = std::fs::read(&path).unwrap();
+    let (win, v) = open_slides(cx).await;
+    act(win, &v, cx, move |s, w, cx| s.recover_one(orphan, w, cx));
+    press(win, "ctrl-s", cx);
+    cx.simulate_new_path_selection(|_| None);
+    settle(win, cx);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    press(win, "ctrl-s", cx);
+    let recovered = path.with_file_name(format!(
+        "copy.{}",
+        path.extension().unwrap().to_str().unwrap()
+    ));
+    cx.simulate_new_path_selection(|_| Some(recovered.clone()));
+    settle(win, cx);
+    assert!(recovered.is_file());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui_kit::test]
+async fn completed_output_names_require_overwrite_consent(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, v) = open_slides(cx).await;
+    let dest = dir.path().join("budget.v2.knp");
+    let noext = dir.path().join("budget.v2");
+    std::fs::write(&dest, b"existing-data").unwrap();
+    let existing = dir.path().join("budget.knp");
+    std::fs::write(&existing, b"existing-data").unwrap();
+    press(w, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(noext.clone()));
+    settle(w, cx);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"existing-data");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"existing-data");
+    assert!(!noext.exists());
+    press(w, "escape", cx);
+    let pdf = dir.path().join("other.pdf");
+    std::fs::write(&pdf, b"existing-pdf").unwrap();
+    act(w, &v, cx, |s, w, cx| s.export_pdf(w, cx));
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("other")));
+    settle(w, cx);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"existing-pdf");
+    press(w, "escape", cx);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"existing-pdf");
 }

@@ -21,7 +21,7 @@ impl FileStamp {
     /// Capture the time before reading and fingerprint exactly the bytes
     /// passed to the importer. A concurrent replacement must not give us
     /// the content of one file and the fingerprint of another.
-    pub(super) fn read(path: &Path) -> io::Result<(Self, Vec<u8>)> {
+    pub fn read(path: &Path) -> io::Result<(Self, Vec<u8>)> {
         let modified = fs::metadata(path)?.modified().ok();
         let bytes = fs::read(path)?;
         let mut hasher = DefaultHasher::new();
@@ -56,10 +56,8 @@ impl FileStamp {
         if about.len() != self.size {
             return true;
         }
-        if self.modified.is_some() && about.modified().ok() == self.modified {
-            return false;
-        }
-        content_of(path).is_some_and(|content| content != self.content)
+        // Atomic replacements can have identical length and modification time.
+        content_of(path).is_none_or(|content| content != self.content)
     }
 }
 

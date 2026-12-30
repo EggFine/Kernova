@@ -136,7 +136,9 @@ impl Workspace {
 
     /// Remembers a document just opened or saved, for the 打开 page.
     pub(super) fn remember_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
-        state::update(cx, |state| state.recent.add(path));
+        if !kernova_text::sensitive(path) {
+            state::update(cx, |state| state.recent.add(path));
+        }
     }
 
     fn forget_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -257,7 +259,7 @@ impl Workspace {
                     }),
                 )
                 .icon(IconName::Save)
-                .tooltip("保存 (Ctrl+S)")
+                .tooltip(crate::shortcuts::tip(1, "保存", cx))
                 .disabled(busy),
             )
             .item(
@@ -269,7 +271,7 @@ impl Workspace {
                     }),
                 )
                 .icon(IconName::SaveAll)
-                .tooltip("另存为 (F12)")
+                .tooltip(crate::shortcuts::tip(2, "另存为", cx))
                 .disabled(busy),
             )
             .item(
@@ -357,7 +359,7 @@ impl Workspace {
         } else {
             NewKind::Document
         };
-        crate::start::new_buttons(Some(own), move |kind, window, cx| {
+        crate::start::new_buttons(cx, Some(own), move |kind, window, cx| {
             let _ = workspace.update(cx, |this, cx| match kind {
                 NewKind::Document if this.markdown.is_none() => this.run_from_backstage(
                     |this, window, cx| this.new_document(&NewDocument, window, cx),

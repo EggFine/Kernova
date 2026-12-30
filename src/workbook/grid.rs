@@ -492,20 +492,30 @@ impl SheetGrid {
     /// into the cells from the top left. Gives the cells pasted.
     pub(super) fn paste_text(
         &mut self,
-        text: &str,
+        item: &ClipboardItem,
         target: GridRange,
         options: PasteOptions,
     ) -> Result<Option<CellRange>, EditError> {
         let sheet = self.sheet;
         let target = to_cell_range(target);
+        let Some(text) = item.text() else {
+            return Ok(None);
+        };
+        let text = text.as_str();
         let copied = self
             .copied
-            .clone()
-            .filter(|copied| copied.text == text && self.workbook.sheet(copied.sheet).is_some());
+            .as_ref()
+            .filter(|copied| {
+                // GPUI on Windows normalises CF_UNICODETEXT to LF on read.
+                // Plain TSV from a different copy must never authorise a cut.
+                item.metadata() == Some(&copied.token)
+                    && (copied.text == text || copied.text.replace("\r\n", "\n") == text)
+            })
+            .cloned();
         match copied {
             // What was cut pastes once, as in Excel.
             Some(copied) if copied.spent => Ok(None),
-            Some(copied) if copied.cut => {
+            Some(copied) if copied.cut && copied.revision == self.revision() => {
                 if options != PasteOptions::default() {
                     return Err(EditError::Invalid(
                         "剪切的单元格只能直接粘贴，不能选择性粘贴。",
@@ -530,7 +540,7 @@ impl SheetGrid {
                 Ok(Some(moved))
             }
             Some(copied) => self
-                .edit_range(|tx| tx.paste(copied.sheet, copied.range, sheet, target, options))
+                .edit_range(|tx| tx.paste_cells(&copied.cells, sheet, target, options))
                 .map(Some),
             None => {
                 if matches!(options.what, PasteWhat::Formats | PasteWhat::ColumnWidths) {
@@ -584,6 +594,9 @@ impl SheetGrid {
 /// clipboard, so that a paste of that text knows it is this copy.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Copied {
+    cells: Arc<kernova_sheet::CopiedCells>,
+    revision: Revision,
+    token: String,
     pub(super) sheet: SheetId,
     pub(super) range: CellRange,
     pub(super) cut: bool,
@@ -1080,8 +1093,24 @@ impl GridDelegate for SheetGrid {
             })
             .collect();
         let text = tsv::encode(&rows);
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let Ok(cells) = self.workbook.copy_cells(self.sheet, to_cell_range(range)) else {
+            return;
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLIP: AtomicU64 = AtomicU64::new(0);
+        let token = format!(
+            "kernova-sheet-{}-{}",
+            std::process::id(),
+            CLIP.fetch_add(1, Ordering::Relaxed)
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+            text.clone(),
+            token.clone(),
+        ));
         self.copied = Some(Copied {
+            token,
+            revision: self.revision(),
+            cells: Arc::new(cells),
             sheet: self.sheet,
             range: to_cell_range(range),
             cut,
@@ -1101,7 +1130,7 @@ impl GridDelegate for SheetGrid {
             cx.notify();
             return;
         }
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(text) = cx.read_from_clipboard() else {
             return;
         };
         match self.paste_text(&text, selection.last(), PasteOptions::default()) {

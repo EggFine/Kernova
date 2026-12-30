@@ -76,6 +76,9 @@ impl Workspace {
             })
             .flatten()
             .filter(|text| !text.contains(['\n', '\t', '\u{c}']));
+        if self.find_bar.mode.is_none() {
+            self.navigation = Some(0);
+        }
         self.find_bar.mode = Some(mode);
         self.find_bar.query.update(cx, |query, cx| {
             if let Some(text) = selected {
@@ -170,7 +173,9 @@ impl Workspace {
     /// Searches the document for the query, as the bar now reads.
     fn search_document(&mut self, cx: &mut Context<Self>) {
         let query = self.find_bar.query.read(cx).value();
-        self.navigation = Some(0);
+        if let Some(page) = &mut self.navigation {
+            *page = 0;
+        }
         let case_sensitive = self.find_bar.case_sensitive;
         self.editor.update(cx, |editor, cx| {
             editor.set_search(&query, case_sensitive, cx)
@@ -187,11 +192,13 @@ impl Workspace {
         match event {
             InputEvent::Change => {
                 self.search_document(cx);
-                // As in most editors, typing moves to the first match after
-                // the cursor.
+                // With navigation dismissed, update the count without
+                // scrolling away from the reader's current position.
                 self.editor.update(cx, |editor, cx| {
                     let status = editor.search_status();
-                    if status.is_some_and(|status| status.current.is_none() && status.count > 0) {
+                    if self.navigation.is_some()
+                        && status.is_some_and(|status| status.current.is_none() && status.count > 0)
+                    {
                         editor.select_next_match(window, cx);
                     }
                 });

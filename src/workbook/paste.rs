@@ -83,7 +83,7 @@ impl WorkbookWindow {
         cx: &mut Context<Self>,
     ) {
         self.commit_typing(window, cx);
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(text) = cx.read_from_clipboard() else {
             return;
         };
         let target = self.grid.read(cx).selection().last();

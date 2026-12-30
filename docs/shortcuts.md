@@ -42,16 +42,34 @@ macOS 上通常用 Cmd 代替 Ctrl。
 | 折叠 / 展开功能区 | Ctrl+F1，或双击选项卡 |
 | 放大 / 缩小 / 缩放到 100% | Ctrl+= / Ctrl+- / Ctrl+0，和本机 Word 一致；也可以用 Ctrl+滚轮、状态栏的缩放滑块（10%–500%） |
 
+## 文本、配置和日志
+
+打开 [文本工作区](text-editor.md) 后，以下快捷键作用于原文。Markdown 的笔记库也可以用 `Ctrl+Shift+F` 打开。
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 查找 / 替换 | Ctrl+F / Ctrl+H |
+| 打开文件夹进行查找和替换 | Ctrl+Shift+F |
+| 定位行列或配置路径 | Ctrl+G，输入 `行:列` 或 JSON Pointer，回车 |
+| 添加下一处相同选区 | Ctrl+D |
+| 切换书签 / 下一个书签 | Ctrl+F2 / F2 |
+| 下一处问题 | F8 |
+| 回放行编辑命令 | Ctrl+Shift+R |
+| 下一个标签 / 上一个标签 | Ctrl+Tab / Ctrl+Shift+Tab |
+
 ## Markdown
 
 [Markdown 写作指南](markdown.md)介绍了大纲、列表续写、图片和格式转换。以下快捷键仅在 Markdown 编辑器中生效。
 
 | 操作 | 快捷键 |
 | --- | --- |
-| 源码 / 分栏 / 预览 | Ctrl+1 / Ctrl+2 / Ctrl+3 |
+| 源码 / 分栏 / 预览 / 写作 | Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 |
+| 编辑此处源码 | Ctrl+Shift+E |
+| 在写作区复制为 Markdown / 粘贴纯文本 | Ctrl+Shift+C / Ctrl+Shift+V |
+| 表格前后移动单元格、列表增减缩进 | Tab / Shift+Tab |
 | 粗体 / 斜体 / 链接 | Ctrl+B / Ctrl+I / Ctrl+K |
 | 行内代码 / 代码块 | Ctrl+E / Ctrl+Shift+K |
-| 查找 / 替换源码 | Ctrl+F / Ctrl+H（macOS 上为 Cmd+Option+F） |
+| 查找 / 替换（按当前栏选择正文或源码） | Ctrl+F / Ctrl+H（macOS 上为 Cmd+Option+F） |
 | 另存为 | Ctrl+Shift+S 或 F12 |
 
 ## 表格

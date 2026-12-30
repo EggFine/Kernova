@@ -138,6 +138,7 @@ async fn new_files_and_recent_rows_share_the_width_when_resized(cx: &mut TestApp
                 "new-workbook",
                 "new-presentation",
                 "new-markdown",
+                "new-text",
             ]
             .map(|id| window.find(id).bounds());
             let recent = window.find(row.clone()).bounds();
@@ -146,7 +147,7 @@ async fn new_files_and_recent_rows_share_the_width_when_resized(cx: &mut TestApp
             };
             near(recent.center().x, window.viewport_size().width / 2.);
             near(tiles[0].left(), recent.left());
-            near(tiles[3].right(), recent.right());
+            near(tiles[4].right(), recent.right());
             for pair in tiles.windows(2) {
                 near(pair[0].size.width, pair[1].size.width);
                 near(pair[0].top(), pair[1].top());
@@ -191,6 +192,7 @@ async fn the_start_page_shows_new_and_the_files_used_lately_newest_first(cx: &mu
             "new-workbook",
             "new-presentation",
             "new-markdown",
+            "new-text",
             "open-other",
         ] {
             assert!(window.try_find(id).is_some(), "no {id}");
@@ -229,7 +231,7 @@ async fn the_start_page_shows_new_and_the_files_used_lately_newest_first(cx: &mu
 }
 
 #[gpui_kit::test]
-async fn new_markdown_opens_a_source_editor_and_saves_without_an_extension(
+async fn new_markdown_opens_in_writing_mode_and_saves_without_an_extension(
     cx: &mut TestAppContext,
 ) {
     let dir = folder("markdown", &[], cx);
@@ -239,7 +241,8 @@ async fn new_markdown_opens_a_source_editor_and_saves_without_an_extension(
     assert!(!is_open(window, cx));
     let (window, _) = windows_of::<Workspace>(cx).pop().unwrap();
     cx.update_window(window, |_, w, cx| {
-        assert!(w.try_find("markdown-source-pane").is_some());
+        assert!(w.try_find("markdown-source-pane").is_none());
+        assert!(w.try_find("markdown-preview-pane").is_some());
         w.input("# 新建笔记\n\n- [ ] 待办", cx);
     })
     .unwrap();
@@ -422,6 +425,7 @@ async fn tab_and_the_arrow_keys_go_through_the_start_page(cx: &mut TestAppContex
         ("right", "空白工作簿".to_owned()),
         ("right", "空白演示文稿".to_owned()),
         ("right", "Markdown".to_owned()),
+        ("right", "新建文本".to_owned()),
         ("down", "打开其他文件".to_owned()),
         ("down", row("规划.knp")),
         ("right", "固定到顶部".to_owned()),

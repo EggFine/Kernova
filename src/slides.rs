@@ -96,18 +96,22 @@ pub fn bind_keys(cx: &mut App) {
             other
         }
     };
+    crate::shortcuts::register(cx, |cx| {
+        cx.bind_keys([
+            crate::shortcuts::binding(0, NewPresentation, CONTEXT, cx),
+            crate::shortcuts::binding(1, SavePresentation, CONTEXT, cx),
+            crate::shortcuts::binding(2, SavePresentationAs, CONTEXT, cx),
+        ]);
+    });
     cx.bind_keys([
         // Ctrl+N makes another blank presentation, as in PowerPoint.
-        crate::shortcuts::binding(0, NewPresentation, CONTEXT, cx),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenFile, Some(CONTEXT)),
         KeyBinding::new(
             key("cmd-shift-o", "ctrl-f12"),
             backstage::BrowsePresentation,
             Some(CONTEXT),
         ),
-        crate::shortcuts::binding(1, SavePresentation, CONTEXT, cx),
         // PowerPoint's, as Word's: F12 saves as, Shift+F12 saves.
-        crate::shortcuts::binding(2, SavePresentationAs, CONTEXT, cx),
         KeyBinding::new(key("cmd-s", "shift-f12"), SavePresentation, Some(CONTEXT)),
         KeyBinding::new(key("cmd-w", "ctrl-w"), ClosePresentation, Some(CONTEXT)),
         KeyBinding::new("ctrl-f1", ToggleRibbon, Some(CONTEXT)),
@@ -157,6 +161,9 @@ pub struct SlidePrefs {
 /// content when the extension is not one Kernova knows.
 pub fn is_presentation(path: &Path) -> bool {
     let kind = FileKind::from_path(path).or_else(|| {
+        if kernova_text::raw_candidate(path) {
+            return None;
+        }
         std::fs::read(path)
             .ok()
             .and_then(|bytes| FileKind::detect(path, &bytes))
@@ -432,22 +439,39 @@ impl PresentationWindow {
             placing: None,
             drawing: None,
             sidebar: Sidebar::new(cx),
-            desk: crate::desk::Desk::register(window, cx, |this, cx, q| {
-                let _ = cx;
-                this.presentation
-                    .slides()
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| {
-                        Some(format!(
-                            "第 {} 张 · {}",
-                            i + 1,
-                            crate::desk::excerpt(&s.plain_text(), q)?
-                        ))
-                    })
-                    .take(20)
-                    .collect()
-            }),
+            desk: crate::desk::Desk::register(
+                window,
+                cx,
+                |this, cx, q| {
+                    if this.private_file() {
+                        return Vec::new();
+                    }
+                    let _ = cx;
+                    this.presentation
+                        .slides()
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, s)| {
+                            Some((
+                                crate::desk::Location::Slide(i),
+                                format!(
+                                    "第 {} 张　{}",
+                                    i + 1,
+                                    crate::desk::excerpt(&s.plain_text(), q)?
+                                ),
+                            ))
+                        })
+                        .take(20)
+                        .collect()
+                },
+                |this, loc, w, cx| {
+                    if let crate::desk::Location::Slide(i) = loc {
+                        this.backstage = None;
+                        this.show_slide(i, cx);
+                        w.focus(&this.focus, cx);
+                    }
+                },
+            ),
             macros_agreed: None,
             autosave: None,
             _subscriptions: vec![picked, appearance, typed],
@@ -461,6 +485,11 @@ impl PresentationWindow {
         this
     }
 
+    fn private_file(&self) -> bool {
+        self.file
+            .as_ref()
+            .is_some_and(|f| kernova_text::sensitive(&f.path))
+    }
     fn is_modified(&self) -> bool {
         Some(self.history.revision()) != self.saved_revision
     }
@@ -473,11 +502,13 @@ impl PresentationWindow {
             .unwrap_or_else(|| "未命名演示文稿".to_owned())
     }
 
-    fn update_title(&self, window: &mut Window, cx: &App) {
+    fn update_title(&self, window: &mut Window, cx: &mut App) {
         let modified = if self.is_modified() { "*" } else { "" };
-        self.desk
-            .read(cx)
-            .label(format!("{}{}", self.display_name(), modified));
+        crate::desk::Desk::label(
+            &self.desk,
+            format!("{}{}", self.display_name(), modified),
+            cx,
+        );
         window.set_window_title(&format!("{}{} - Kernova", self.display_name(), modified));
     }
 
@@ -830,6 +861,9 @@ impl PresentationWindow {
                         this.update_title(window, cx);
                         window.focus(&this.focus, cx);
                         let told = workspace::told_on_opening(&imported.kept, &imported.warnings);
+                        if this.private_file() {
+                            this.notify(crate::state::private_notice(), window, cx);
+                        }
                         if let Some(told) = told {
                             this.notify(told, window, cx);
                         }
@@ -869,7 +903,7 @@ impl PresentationWindow {
     /// Saves to the presentation's file, or asks for one; `then_close`
     /// closes the window once it is saved.
     fn save(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.file.clone() {
+        match self.file.clone().filter(|file| file.stamp.is_some()) {
             Some(file) => self.write(file, then_close, window, cx),
             None => self.choose_save_path(then_close, window, cx),
         }
@@ -877,6 +911,7 @@ impl PresentationWindow {
 
     fn choose_save_path(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = match &self.file {
+            Some(file) if file.stamp.is_none() => crate::output::recovered_name(&file.path),
             Some(_) => self.display_name(),
             None => "未命名演示文稿.knp".to_owned(),
         };
@@ -898,21 +933,29 @@ impl PresentationWindow {
             .unwrap_or_else(workspace::default_directory);
         let path = cx.prompt_for_new_path(&directory, Some(name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut path))) = path.await else {
+            let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            let format = PresentationFormat::from_path(&path).unwrap_or_else(|| {
-                path.set_extension(PresentationFormat::Native.extension());
-                PresentationFormat::Native
-            });
+            let detected = PresentationFormat::from_path(&path);
+            let format = detected.unwrap_or(PresentationFormat::Native);
+            let suffix = detected.is_none().then(|| format.extension());
             let _ = this.update_in(cx, |this, window, cx| {
-                let file = SlidesFile {
+                crate::output::destination(
+                    this,
                     path,
-                    format,
-                    dropped: Vec::new(),
-                    stamp: None,
-                };
-                this.write(file, then_close, window, cx)
+                    suffix,
+                    window,
+                    cx,
+                    move |this, path, window, cx| {
+                        let file = SlidesFile {
+                            path,
+                            format,
+                            dropped: Vec::new(),
+                            stamp: None,
+                        };
+                        this.write(file, then_close, window, cx)
+                    },
+                )
             });
         })
         .detach();
@@ -928,50 +971,36 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(current) = self
+            .file
+            .as_ref()
+            .filter(|old| !old.dropped.is_empty() && workspace::same_file(&old.path, &file.path))
+        {
+            let question = crate::output::import_warning(&file.path, &current.dropped);
+            crate::output::ask_replace(question, window, cx, move |this, replace, w, cx| {
+                if replace {
+                    this.write_after_import_check(file.clone(), then_close, w, cx)
+                } else {
+                    this.choose_save_path(then_close, w, cx)
+                }
+            });
+        } else {
+            self.write_after_import_check(file, then_close, window, cx);
+        }
+    }
+
+    fn write_after_import_check(
+        &mut self,
+        file: SlidesFile,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = file
             .path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let lost = self
-            .file
-            .as_ref()
-            .filter(|current| {
-                !current.dropped.is_empty() && workspace::same_file(&current.path, &file.path)
-            })
-            .map(|current| current.dropped.clone());
-        if let Some(lost) = lost {
-            let mut detail = vec!["打开这个文件时，以下内容没有导入 Kernova：".to_owned()];
-            detail.extend(lost.iter().map(|line| format!("· {line}")));
-            detail
-                .push("保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。".into());
-            let asked = detail.into_iter().fold(
-                neo_ui::Question::new(format!("覆盖“{name}”会丢失其中未能导入的内容")),
-                |asked, line| asked.detail(line),
-            );
-            let shown = cx.entity().downgrade();
-            asked
-                .primary("另存为…")
-                .danger("仍然覆盖")
-                .answer("取消")
-                .escape(2)
-                .w(px(440.))
-                .ask(window, cx, move |answer, window, cx| {
-                    let _ = shown.update(cx, |this, cx| match answer {
-                        0 => this.choose_save_path(then_close, window, cx),
-                        1 => {
-                            let mut file = file.clone();
-                            file.dropped.clear();
-                            if let Some(current) = this.file.as_mut() {
-                                current.dropped.clear();
-                            }
-                            this.write(file, then_close, window, cx)
-                        }
-                        _ => {}
-                    });
-                });
-            return;
-        }
         let macros_go = self.macros_agreed.as_ref() != Some(&file.path)
             && kernova_format::presentation::loses_macros(
                 &file.path,
@@ -999,7 +1028,7 @@ impl PresentationWindow {
                         }
                         1 => {
                             this.macros_agreed = Some(file.path.clone());
-                            this.write(file.clone(), then_close, window, cx)
+                            this.write_after_import_check(file.clone(), then_close, window, cx)
                         }
                         _ => {}
                     });
@@ -1012,6 +1041,16 @@ impl PresentationWindow {
             .as_ref()
             .filter(|current| workspace::same_file(&current.path, &file.path))
             .and_then(|current| current.stamp.clone());
+        // A recovered draft knows where it came from, but not which version.
+        if known.is_none()
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|old| crate::workspace::same_file(&old.path, &file.path))
+        {
+            self.ask_about_other_changes(file, then_close, window, cx);
+            return;
+        }
         self.write_now(file, known, then_close, window, cx);
     }
 
@@ -1023,26 +1062,15 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = file
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let shown = cx.entity().downgrade();
-        neo_ui::Question::new(format!("“{name}”在别处改过了"))
-            .detail("在这里打开以后，别的程序又改了这个文件。现在保存会盖掉那边的改动。")
-            .primary("另存为…")
-            .danger("仍然覆盖")
-            .answer("取消")
-            .escape(2)
-            .w(px(440.))
-            .ask(window, cx, move |answer, window, cx| {
-                let _ = shown.update(cx, |this, cx| match answer {
-                    0 => this.choose_save_path(then_close, window, cx),
-                    1 => this.write_now(file.clone(), None, then_close, window, cx),
-                    _ => {}
-                });
-            });
+        let recovered = self.file.as_ref().is_some_and(|f| f.stamp.is_none());
+        let question = crate::output::conflict(&file.path, recovered);
+        crate::output::ask_replace(question, window, cx, move |this, replace, w, cx| {
+            if replace {
+                this.write_now(file.clone(), None, then_close, w, cx)
+            } else {
+                this.choose_save_path(then_close, w, cx)
+            }
+        });
     }
 
     /// Saves without asking, unless the file is not what `known` says any
@@ -1066,7 +1094,12 @@ impl PresentationWindow {
             let path = file.path.clone();
             async move {
                 crate::versions::save(&path, known.as_ref(), || {
-                    kernova_format::presentation::save(&path, file.format, &presentation)
+                    kernova_format::presentation::save_checked(
+                        &path,
+                        file.format,
+                        &presentation,
+                        known.as_ref(),
+                    )
                 })
             }
         });
@@ -1189,14 +1222,14 @@ impl PresentationWindow {
                     .child(self.display_name()),
             )
             .when(modified, |row| {
-                row.child(div().flex_shrink_0().text_color(muted).child("· 已修改"))
+                row.child(div().flex_shrink_0().text_color(muted).child("已修改"))
             });
         let mark = crate::assets::app_icon().size_5();
         let save = Button::new("quick-save")
             .ghost()
             .icon(IconName::Save)
             .accessibility_label("保存")
-            .tooltip("保存 (Ctrl+S)")
+            .tooltip(crate::shortcuts::tip(1, "保存", cx))
             .disabled(self.busy)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.save_presentation(&SavePresentation, window, cx)
@@ -1622,7 +1655,9 @@ impl Render for PresentationWindow {
         self.take_pending_notes(window, cx);
         self.fit_tables(window);
         let title_bar = self.title_bar(cx);
-        let backstage = self.backstage.map(|page| self.backstage_view(page, cx));
+        let backstage = self
+            .backstage
+            .map(|page| self.backstage_view(page, window, cx));
         let ribbon = self.ribbon(window, cx);
         let mode = self.view.mode;
         // Where the window is too narrow for 设置形状格式 and the assistant

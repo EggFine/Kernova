@@ -151,7 +151,7 @@ impl Workspace {
                                 let content = content.clone();
                                 let weak = weak.clone();
                                 menu = menu.item(
-                                    MenuItem::new(format!("{} · {name}", ext.name)).on_click(
+                                    MenuItem::new(format!("{name}（{}）", ext.name)).on_click(
                                         move |_, window, cx| {
                                             let _ = weak.update(cx, |editor, cx| {
                                                 if editor.selected_picture().is_some() {

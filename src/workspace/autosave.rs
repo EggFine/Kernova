@@ -20,7 +20,7 @@ impl Workspace {
         if !std::mem::take(&mut self.unsaved_edits) {
             return;
         }
-        if !self.modified(cx) {
+        if !self.modified(cx) || self.private_text() {
             cx.background_spawn(async move { session.clear() }).detach();
             return;
         }
@@ -38,6 +38,9 @@ impl Workspace {
         };
         cx.background_spawn(async move {
             let result = match snapshot {
+                Snapshot::Text(source) => {
+                    source.recovery().and_then(|s| session.save_text(&s, &info))
+                }
                 Snapshot::Markdown(source) => session.save_markdown(&source.encode(), &info),
                 Snapshot::Document(doc, _) | Snapshot::ConvertedCopy(doc) => {
                     session.save(&doc, &info)
@@ -99,7 +102,10 @@ impl Workspace {
             && !self.modified(cx)
             && self.editor.read(cx).document().plain_text().is_empty();
         let first = orphans.iter().position(|orphan| {
-            matches!(orphan.info().kind, CopyKind::Document | CopyKind::Markdown)
+            matches!(
+                orphan.info().kind,
+                CopyKind::Document | CopyKind::Markdown | CopyKind::Text
+            )
         });
         if pristine && let Some(at) = first {
             let orphan = orphans.remove(at);
@@ -116,6 +122,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let draft = if orphan.info().kind == CopyKind::Text {
+            match orphan.load_text().and_then(|s| {
+                serde_json::from_str::<super::text::Draft>(&s).map_err(std::io::Error::other)
+            }) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.notify(
+                        neo_ui::Toast::error(e.to_string()).title("无法恢复文本"),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let raw = if orphan.info().kind == CopyKind::Markdown {
             match orphan.load_markdown() {
                 Ok(raw) => Some(raw),
@@ -131,7 +154,7 @@ impl Workspace {
         } else {
             None
         };
-        let doc = if raw.is_some() {
+        let doc = if raw.is_some() || draft.is_some() {
             kernova_document::Document::new()
         } else {
             match orphan.load() {
@@ -149,7 +172,11 @@ impl Workspace {
         let info = orphan.info().clone();
         self.file = info.file.as_ref().and_then(|path| {
             Some(FileInfo {
-                format: Format::from_path(path)?,
+                format: if draft.is_some() {
+                    Format::Text
+                } else {
+                    Format::from_path(path)?
+                },
                 path: path.clone(),
                 dropped: info.dropped.clone(),
                 stamp: None,
@@ -160,7 +187,9 @@ impl Workspace {
             editor.set_document(doc, cx);
             editor.mark_modified(cx);
         });
-        if let Some(raw) = raw {
+        if let Some(draft) = draft {
+            self.restore_text(draft, window, cx);
+        } else if let Some(raw) = raw {
             self.start_markdown(
                 kernova_markdown::writing::Source::new(&raw),
                 true,

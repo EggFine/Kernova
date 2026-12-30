@@ -39,7 +39,7 @@ impl PresentationWindow {
     /// Copies the presentation if it changed since the last copy, or
     /// removes the copy once it is saved.
     pub(super) fn autosave(&mut self, cx: &mut Context<Self>) {
-        let modified = self.is_modified();
+        let modified = self.is_modified() && !self.private_file();
         let info = RecoveryInfo {
             kind: CopyKind::Presentation,
             name: self.display_name(),

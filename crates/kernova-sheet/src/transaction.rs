@@ -20,9 +20,9 @@ use crate::{
     MAX_COLS, MAX_ROWS, Object, ObjectId, PageScale, PageSetup, Sheet, SheetId, SheetProps,
     StyleId, Value, Workbook,
 };
-use kernova_document::{Metadata, Origin};
+use kernova_document::{ImageData, ImageId, Metadata, Origin};
 use kernova_theme::{Color, Theme};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Ranges with more cells than this are styled or cleared only where cells
 /// already exist, so a whole column does not become a million cells.
@@ -215,6 +215,112 @@ impl Workbook {
 
 fn read_formula(text: &str) -> Result<Expr, EditError> {
     parse(text).map_err(|error| EditError::InvalidFormula(error.to_string()))
+}
+
+/// An immutable internal clipboard for one workbook. Only the selected
+/// cells, widths, merges, and enclosed objects are retained.
+#[derive(Debug, PartialEq)]
+pub struct CopiedCells {
+    range: CellRange,
+    cells: Vec<(CellRef, Option<Cell>)>,
+    spilled: BTreeMap<CellRef, Option<Cell>>,
+    merges: Vec<CellRange>,
+    widths: Vec<Option<f64>>,
+    objects: Vec<Object>,
+    // Undo can remove a style or image and subsequent edits can reuse its id.
+    styles: BTreeMap<StyleId, CellStyle>,
+    images: BTreeMap<ImageId, ImageData>,
+}
+
+impl Workbook {
+    /// The cells of a range as a copy of them has them: what a formula has
+    /// spilled is a value, unless the formula goes along (and `values` are
+    /// not all that does).
+    fn copies(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        values: bool,
+    ) -> Result<Vec<(CellRef, Option<Cell>)>, EditError> {
+        let source = self.sheet(sheet).ok_or(EditError::SheetNotFound(sheet))?;
+        let copy = |at: CellRef| {
+            let cell = source.cells.get(&at).cloned();
+            let spill = self.spill_at(sheet, at);
+            let spilled = spill
+                .is_some_and(|spill| spill.start != at && (values || !range.contains(spill.start)));
+            if !spilled {
+                return cell;
+            }
+            Some(Cell {
+                content: CellContent::Value(self.value(sheet, at)),
+                style: cell.map(|cell| cell.style).unwrap_or_default(),
+            })
+        };
+        Ok(range.iter().map(|at| (at, copy(at))).collect())
+    }
+
+    pub fn copy_cells(&self, sheet: SheetId, range: CellRange) -> Result<CopiedCells, EditError> {
+        Tx::check_range(range)?;
+        if range.len() > MAX_DENSE {
+            return Err(EditError::Invalid("要粘贴的区域太大。"));
+        }
+        let source = self.sheet(sheet).ok_or(EditError::SheetNotFound(sheet))?;
+        let cells = self.copies(sheet, range, false)?;
+        let mut spilled = BTreeMap::new();
+        let mut styles = BTreeMap::new();
+        for (at, cell) in &cells {
+            if let Some(cell) = cell
+                && !cell.style.is_default()
+            {
+                styles
+                    .entry(cell.style)
+                    .or_insert_with(|| self.style(cell.style).clone());
+            }
+            if self
+                .spill_at(sheet, *at)
+                .is_some_and(|s| s.start != *at && range.contains(s.start))
+            {
+                spilled.insert(
+                    *at,
+                    Some(Cell {
+                        content: CellContent::Value(self.value(sheet, *at)),
+                        style: cell.as_ref().map(|c| c.style).unwrap_or_default(),
+                    }),
+                );
+            }
+        }
+        let merges = source
+            .props
+            .merges
+            .iter()
+            .copied()
+            .filter(|m| range.contains(m.start) && range.contains(m.end))
+            .collect();
+        let widths = (range.start.col..=range.end.col)
+            .map(|c| source.props.columns.get(&c).copied())
+            .collect();
+        let mut objects: Vec<_> = source
+            .objects_within(range)
+            .into_iter()
+            .map(|(obj, _)| obj.clone())
+            .collect();
+        objects.sort_by_key(|o| (o.layer, o.id));
+        let images = objects
+            .iter()
+            .flat_map(Object::images)
+            .filter_map(|id| self.image(id).map(|image| (id, image.clone())))
+            .collect();
+        Ok(CopiedCells {
+            range,
+            cells,
+            spilled,
+            merges,
+            widths,
+            objects,
+            styles,
+            images,
+        })
+    }
 }
 
 /// Changes a workbook within [`Workbook::edit`], recording each step.
@@ -1280,32 +1386,6 @@ impl Tx<'_> {
         cell
     }
 
-    /// The cells of a range as a copy of them has them: what a formula has
-    /// spilled is a value, unless the formula goes along (and `values` are
-    /// not all that does).
-    fn copies(
-        &self,
-        sheet: SheetId,
-        range: CellRange,
-        values: bool,
-    ) -> Result<Vec<(CellRef, Option<Cell>)>, EditError> {
-        let source = self.sheet(sheet)?;
-        let copy = |at: CellRef| {
-            let cell = source.cells.get(&at).cloned();
-            let spill = self.wb.spill_at(sheet, at);
-            let spilled = spill
-                .is_some_and(|spill| spill.start != at && (values || !range.contains(spill.start)));
-            if !spilled {
-                return cell;
-            }
-            Some(Cell {
-                content: CellContent::Value(self.wb.value(sheet, at)),
-                style: cell.map(|cell| cell.style).unwrap_or_default(),
-            })
-        };
-        Ok(range.iter().map(|at| (at, copy(at))).collect())
-    }
-
     /// Copies a range to another place, top left at `to`, possibly on
     /// another sheet: content, styles and merges, with relative references
     /// moved as Excel's paste does. Empty cells overwrite.
@@ -1326,7 +1406,7 @@ impl Tx<'_> {
         let rows = i64::from(to.row) - i64::from(from.start.row);
         let cols = i64::from(to.col) - i64::from(from.start.col);
         let source = self.sheet(from_sheet)?;
-        let cells = self.copies(from_sheet, from, false)?;
+        let cells = self.wb.copies(from_sheet, from, false)?;
         let merges: Vec<CellRange> = source
             .props
             .merges
@@ -1580,11 +1660,23 @@ impl Tx<'_> {
         to: CellRange,
         options: PasteOptions,
     ) -> Result<CellRange, EditError> {
-        Tx::check_range(from)?;
+        let snapshot = self.wb.copy_cells(from_sheet, from)?;
+        self.paste_cells(&snapshot, to_sheet, to, options)
+    }
+
+    /// Paste a frozen selection, even when its source has since changed.
+    pub fn paste_cells(
+        &mut self,
+        snapshot: &CopiedCells,
+        to_sheet: SheetId,
+        to: CellRange,
+        options: PasteOptions,
+    ) -> Result<CellRange, EditError> {
         Tx::check_range(to)?;
-        if from.len() > MAX_DENSE {
-            return Err(EditError::Invalid("要粘贴的区域太大。"));
-        }
+        let from = snapshot.range;
+        let merges = &snapshot.merges;
+        let widths = &snapshot.widths;
+        let cells = &snapshot.cells;
         let (tall, wide) = if options.transpose {
             (from.cols(), from.rows())
         } else {
@@ -1604,18 +1696,6 @@ impl Tx<'_> {
         );
         Tx::check(end)?;
         let pasted = CellRange::new(to.start, end);
-        let source = self.sheet(from_sheet)?;
-        let cells = self.copies(from_sheet, from, options.what == PasteWhat::Values)?;
-        let merges: Vec<CellRange> = source
-            .props
-            .merges
-            .iter()
-            .copied()
-            .filter(|m| from.contains(m.start) && from.contains(m.end))
-            .collect();
-        let widths: Vec<Option<f64>> = (from.start.col..=from.end.col)
-            .map(|col| source.props.columns.get(&col).copied())
-            .collect();
         let origins: Vec<CellRef> = (0..down)
             .flat_map(|i| {
                 (0..across)
@@ -1630,8 +1710,21 @@ impl Tx<'_> {
             }
             return Ok(pasted);
         }
+        let mut styles = BTreeMap::new();
+        if matches!(options.what, PasteWhat::All | PasteWhat::Formats) {
+            for (&id, style) in &snapshot.styles {
+                if self.wb.styles().get(id.0 as usize) != Some(style) {
+                    styles.insert(id, self.add_style(style.clone())?);
+                }
+            }
+        }
         for origin in &origins {
-            for (at, cell) in &cells {
+            for (at, cell) in cells {
+                let cell = if options.what == PasteWhat::Values {
+                    snapshot.spilled.get(at).unwrap_or(cell)
+                } else {
+                    cell
+                };
                 let (i, j) = (at.row - from.start.row, at.col - from.start.col);
                 let (i, j) = if options.transpose { (j, i) } else { (i, j) };
                 let target = CellRef::new(origin.row + i, origin.col + j);
@@ -1653,7 +1746,7 @@ impl Tx<'_> {
                         Tx::copied(cell.clone(), rows, cols)
                     }
                 };
-                let new = match options.what {
+                let mut new = match options.what {
                     PasteWhat::All => copy(),
                     PasteWhat::Formulas => Cell {
                         content: copy().content,
@@ -1671,6 +1764,9 @@ impl Tx<'_> {
                     },
                     PasteWhat::ColumnWidths => unreachable!("widths are pasted above"),
                 };
+                if let Some(id) = styles.get(&new.style) {
+                    new.style = *id;
+                }
                 self.set_cell(to_sheet, target, new)?;
             }
         }
@@ -1695,8 +1791,24 @@ impl Tx<'_> {
             })?;
         }
         if options.what == PasteWhat::All && !options.transpose {
+            let mut images = HashMap::new();
+            for (&id, image) in &snapshot.images {
+                if self.wb.image(id) != Some(image) {
+                    images.insert(id, self.add_image(image.clone())?);
+                }
+            }
             for origin in origins {
-                self.copy_objects(from_sheet, from, to_sheet, origin)?;
+                for object in &snapshot.objects {
+                    let mut copy = Object {
+                        name: String::new(),
+                        anchor: objects::moved_by(&object.anchor, from.start, origin),
+                        ..object.clone()
+                    };
+                    if !images.is_empty() {
+                        copy.swap_images(&images);
+                    }
+                    self.add_object(to_sheet, copy)?;
+                }
             }
         }
         Ok(pasted)

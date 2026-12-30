@@ -130,7 +130,7 @@ impl Sheet {
 
     /// The objects that lie on the cells of a range and nowhere else, which
     /// Excel cuts, copies and sorts with them.
-    fn objects_within(&self, range: CellRange) -> Vec<(&Object, CellRange)> {
+    pub(crate) fn objects_within(&self, range: CellRange) -> Vec<(&Object, CellRange)> {
         let within = |under: &CellRange| range.contains(under.start) && range.contains(under.end);
         self.objects
             .0

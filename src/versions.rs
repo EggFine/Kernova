@@ -175,7 +175,7 @@ fn previous(path: &Path) -> io::Result<Option<Pending>> {
     let Some(root) = user_root() else {
         return Ok(None);
     };
-    if !path.try_exists()? || !path.is_file() {
+    if kernova_text::sensitive(path) || !path.try_exists()? || !path.is_file() {
         return Ok(None);
     }
     Pending::start(&root, path).map(Some)
@@ -199,7 +199,10 @@ pub(crate) fn save<T>(
     let Some(previous) = prepare_with(path, known, || previous(path))? else {
         return Ok(None);
     };
-    let value = write()?;
+    let value = match write() {
+        Err(FormatError::Changed) => return Ok(None),
+        other => other?,
+    };
     Ok(Some(Written {
         value,
         stamp: FileStamp::of(path),
@@ -216,7 +219,7 @@ fn prepare_with(
     known: Option<&FileStamp>,
     capture: impl FnOnce() -> io::Result<Option<Pending>>,
 ) -> io::Result<Option<Guard>> {
-    let changed = || known.is_some_and(|stamp| stamp.is_outdated(path));
+    let changed = || known.is_some_and(|stamp| !path.exists() || stamp.is_outdated(path));
     if changed() {
         return Ok(None);
     }
@@ -365,6 +368,26 @@ mod tests {
         let conflict =
             super::save::<()>(&path, saved.stamp.as_ref(), || panic!("must not overwrite"));
         assert!(matches!(conflict, Ok(None)));
+    }
+
+    #[test]
+    fn an_office_conflict_after_backup_is_returned_to_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.docx");
+        fs::write(&path, "initial").unwrap();
+        let stamp = super::FileStamp::of(&path).unwrap();
+        let document = kernova_document::Document::new();
+        let result = super::save(&path, Some(&stamp), || {
+            fs::write(&path, "external change")?;
+            kernova_format::save_checked(
+                &path,
+                kernova_format::Format::Docx,
+                &document,
+                Some(&stamp),
+            )
+        });
+        assert!(matches!(result, Ok(None)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external change");
     }
 
     #[test]

@@ -32,6 +32,11 @@ fn normalized(input: &str) -> Result<String, String> {
         return Err("请输入带 Ctrl、Alt 或 Cmd 的字母、数字组合，或 F1 到 F24。".into());
     }
     let chord = mods.into_iter().chain([key]).collect::<Vec<_>>().join("-");
+    match chord.as_str() {
+        "f5" => return Err("F5 已用于演示文稿的从头放映和工作簿的定位。".into()),
+        "shift-f5" => return Err("Shift+F5 已用于从当前幻灯片放映。".into()),
+        _ => {}
+    }
     if matches!(
         chord.as_str(),
         "alt-f4"
@@ -73,10 +78,77 @@ fn checked(values: &[String]) -> Result<[String; 3], String> {
     Ok(result)
 }
 
+struct Active([String; 3]);
+impl gpui_kit::Global for Active {}
+
+fn validate(values: &[String], cx: &App) -> Result<[String; 3], String> {
+    let chords = checked(values)?;
+    let active = cx.try_global::<Active>();
+    for value in chords.iter().filter(|v| !v.is_empty()) {
+        let key = KeyBinding::load(
+            value,
+            Box::new(crate::start::StartNewDocument),
+            None,
+            false,
+            None,
+            cx,
+        )
+        .map_err(|_| format!("无法识别 {value}"))?;
+        if !defaults().contains(&value.as_str())
+            && !active.is_some_and(|a| a.0.contains(value))
+            && cx
+                .key_bindings()
+                .borrow()
+                .bindings()
+                .any(|b| b.keystrokes().starts_with(key.keystrokes()))
+        {
+            return Err(format!(
+                "{} 已用于其他操作，请换一个快捷键。",
+                display(value)
+            ));
+        }
+    }
+    Ok(chords)
+}
+
+// All editor-specific bindings must be registered before checking shared
+// shortcuts. Keep the effective values until restart, including in tooltips.
+pub fn register(cx: &mut App, bind: fn(&mut App)) {
+    cx.defer(move |cx| {
+        if !cx.has_global::<Active>() {
+            let shortcuts = validate(&state::current(cx).shortcuts, cx).unwrap_or_default();
+            cx.set_global(Active(shortcuts));
+        }
+        bind(cx);
+    });
+}
+fn display(chord: &str) -> String {
+    chord
+        .split('-')
+        .map(|key| match key {
+            "ctrl" => "Ctrl".into(),
+            "cmd" => "Cmd".into(),
+            "alt" => "Alt".into(),
+            "shift" => "Shift".into(),
+            other => other.to_ascii_uppercase(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+pub fn tip(index: usize, title: &str, cx: &App) -> String {
+    let active = cx
+        .try_global::<Active>()
+        .map(|s| s.0[index].as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(defaults()[index]);
+    format!("{title} ({})", display(active))
+}
 pub fn binding<A: Action + Clone>(index: usize, action: A, context: &str, cx: &App) -> KeyBinding {
     let fallback = KeyBinding::new(defaults()[index], action.clone(), Some(context));
-    let custom = state::current(cx).shortcuts;
-    if custom[index].is_empty() || checked(&custom).is_err() {
+    let Some(Active(custom)) = cx.try_global::<Active>() else {
+        return fallback;
+    };
+    if custom[index].is_empty() {
         return fallback;
     }
     KeyBinding::load(
@@ -94,23 +166,12 @@ pub fn edit(w: &mut Window, cx: &mut App) {
     let current = state::current(cx).shortcuts;
     let values: [_; 3] = std::array::from_fn(|i| (LABELS[i], current[i].clone()));
     crate::entry::open(
-        "快捷键 · 留空恢复默认，重启生效",
+        "快捷键（留空恢复默认，重启后生效）",
         values,
         w,
         cx,
         |values, _, cx| {
-            let next = checked(values)?;
-            for value in next.iter().filter(|s| !s.is_empty()) {
-                KeyBinding::load(
-                    value,
-                    Box::new(crate::start::StartNewDocument),
-                    None,
-                    false,
-                    None,
-                    cx,
-                )
-                .map_err(|_| format!("无法识别 {value}"))?;
-            }
+            let next = validate(values, cx)?;
             state::update(cx, |s| s.shortcuts = next);
             cx.refresh_windows();
             Ok(())
@@ -124,6 +185,31 @@ fn invalid_chords_and_collisions_are_refused() {
     assert!(normalized("x").is_err());
     assert!(normalized("ctrl-ctrl-a").is_err());
     assert!(normalized("f27").is_err());
+    assert!(checked(&["".into(), "F5".into(), "".into()]).is_err());
+    assert_eq!(display("ctrl-alt-g"), "Ctrl+Alt+G");
     assert!(checked(&["ctrl-alt-g".into(), "Alt+Ctrl+G".into(), "".into()]).is_err());
     assert!(checked(&["".into(), "".into(), "".into()]).is_ok());
+}
+
+#[gpui_kit::test]
+async fn conflicts_are_checked_against_the_keymap_and_tips_use_active_settings(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        let mut state = state::StateStore::at(None);
+        state.update(|s| s.shortcuts[1] = "ctrl-alt-g".into());
+        cx.set_global(state);
+        cx.bind_keys([KeyBinding::new(
+            "ctrl-b",
+            crate::start::StartNewDocument,
+            None,
+        )]);
+        register(cx, |_| {});
+    });
+    cx.update(|cx| {
+        assert!(validate(&["".into(), "ctrl-b".into(), "".into()], cx).is_err());
+        assert_eq!(tip(1, "保存", cx), "保存 (Ctrl+Alt+G)");
+        state::update(cx, |s| s.shortcuts[1] = String::new());
+        assert_eq!(tip(1, "保存", cx), "保存 (Ctrl+Alt+G)");
+    });
 }

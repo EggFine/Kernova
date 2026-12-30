@@ -78,17 +78,19 @@ impl Workspace {
         let name = format!("{}.pdf", self.pdf_stem());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut path))) = path.await else {
+            let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            let is_pdf = path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
-            if !is_pdf {
-                path.set_extension("pdf");
-            }
+            let suffix = crate::output::pdf_suffix(&path);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.write_pdf(path, marks, false, window, cx)
+                crate::output::destination(
+                    this,
+                    path,
+                    suffix,
+                    window,
+                    cx,
+                    move |this, path, window, cx| this.write_pdf(path, marks, false, window, cx),
+                )
             });
         })
         .detach();
@@ -97,9 +99,13 @@ impl Workspace {
     /// Prints by writing a PDF to the temporary directory and opening it in
     /// the system's PDF viewer, whose print dialog chooses the printer.
     pub(super) fn print(&mut self, marks: PdfMarks, window: &mut Window, cx: &mut Context<Self>) {
-        let path = std::env::temp_dir()
-            .join("Kernova")
-            .join(format!("{}（打印）.pdf", self.pdf_stem()));
+        let path = match crate::output::print_path(&self.pdf_stem()) {
+            Ok(path) => path,
+            Err(e) => {
+                self.notify(Toast::error(format!("无法创建打印文件。{e}")), window, cx);
+                return;
+            }
+        };
         self.write_pdf(path, marks, true, window, cx);
     }
 

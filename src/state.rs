@@ -54,6 +54,9 @@ impl RecentFiles {
     pub fn add(&mut self, path: &Path) {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         self.0.retain(|kept| !same_path(kept, &path));
+        if kernova_text::sensitive(&path) {
+            return;
+        }
         self.0.insert(0, path);
         self.0.truncate(MAX_RECENT);
     }
@@ -217,6 +220,12 @@ pub struct AppState {
     pub typing: crate::workbook::TypingPrefs,
     /// How the pane of a document's styles shows them.
     pub styles: crate::workspace::StylePaneLook,
+    pub markdown_mode: Option<String>,
+    pub text_session: Vec<PathBuf>,
+    pub raw_session: Vec<PathBuf>,
+    pub wiki_libraries: Vec<PathBuf>,
+    pub markdown_split: Option<u16>,
+    pub markdown_outline: Option<bool>,
 }
 
 impl AppState {
@@ -302,7 +311,12 @@ impl StateStore {
 
 fn read(file: &Path) -> Option<AppState> {
     let bytes = fs::read(file).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let mut state: AppState = serde_json::from_slice(&bytes).ok()?;
+    state.recent.0.retain(|p| !kernova_text::sensitive(p));
+    state.pinned.0.retain(|p| !kernova_text::sensitive(p));
+    state.text_session.retain(|p| !kernova_text::sensitive(p));
+    state.raw_session.retain(|p| state.text_session.contains(p));
+    Some(state)
 }
 
 /// Writes beside the file first, then puts it in place, so a crash midway
@@ -341,6 +355,11 @@ pub fn current(cx: &App) -> AppState {
         .unwrap_or_default()
 }
 
+pub(crate) fn private_notice() -> neo_ui::Toast {
+    neo_ui::Toast::warning("此文件不记录到最近使用，不生成自动恢复副本和共享预览。请及时手动保存。")
+        .title("敏感文件")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +368,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kernova-state-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir.join("state.json")
+    }
+
+    #[test]
+    fn sensitive_files_never_enter_recents_or_survive_session_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut state = AppState::default();
+        for ext in ["md", "kns", "knp", "docx", "yaml"] {
+            let file = dir.path().join(format!("secret-data.{ext}"));
+            state.recent.add(&file);
+            assert!(state.recent.paths().is_empty());
+            state.pinned.0.push(file.clone());
+            state.text_session.push(file.clone());
+            state.raw_session.push(file);
+        }
+        write(&path, &state);
+        let state = read(&path).unwrap();
+        assert!(
+            state.pinned.paths().is_empty()
+                && state.text_session.is_empty()
+                && state.raw_session.is_empty()
+        );
     }
 
     #[test]

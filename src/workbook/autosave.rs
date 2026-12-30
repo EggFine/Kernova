@@ -41,7 +41,7 @@ impl WorkbookWindow {
     /// the copy once it is saved. What is being typed in a cell is not in
     /// it yet.
     pub(super) fn autosave(&mut self, cx: &mut Context<Self>) {
-        let modified = self.is_modified(cx);
+        let modified = self.is_modified(cx) && !self.private_file();
         let version = self.sheet_grid(cx).revision();
         let Some(autosave) = &mut self.autosave else {
             return;
@@ -59,6 +59,9 @@ impl WorkbookWindow {
 
     /// Copies the workbook as it is, and tells whether that went well.
     pub(super) fn keep_copy(&self, cx: &mut Context<Self>) -> Task<bool> {
+        if self.private_file() {
+            return Task::ready(false);
+        }
         let Some(autosave) = &self.autosave else {
             return Task::ready(false);
         };
